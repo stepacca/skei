@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { motion, LayoutGroup } from 'motion/react';
 import { useLedger } from '../context/LedgerContext';
 import { CategoryItem, CategoryKind, Subcategory } from '../types';
 import { getIcon } from '../utils/icons';
+import { CustomSelect } from './CustomSelect';
 import {
   X,
   Plus,
@@ -13,12 +16,15 @@ import {
   Tag,
   Sliders,
   FolderTree,
+  GripVertical,
 } from 'lucide-react';
 
 interface CategoryCustomizerModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialKind?: CategoryKind;
+  initialCreating?: boolean;
+  zIndexClass?: string;
 }
 
 const AVAILABLE_ICONS = [
@@ -49,28 +55,30 @@ const AVAILABLE_ICONS = [
 ];
 
 const AVAILABLE_COLORS = [
-  '#09090b',
-  '#ea580c',
-  '#16a34a',
-  '#0284c7',
-  '#4f46e5',
-  '#d97706',
-  '#dc2626',
-  '#9333ea',
-  '#0891b2',
-  '#db2777',
-  '#64748b',
   '#059669',
+  '#0284c7',
+  '#d97706',
+  '#4f46e5',
+  '#e11d48',
+  '#7c3aed',
+  '#0891b2',
+  '#ea580c',
+  '#2563eb',
+  '#c026d3',
+  '#0d9488',
+  '#64748b',
 ];
 
 export interface CategoryManagerContentProps {
   initialKind?: CategoryKind;
+  initialCreating?: boolean;
   onClose?: () => void;
   isEmbedded?: boolean;
 }
 
 export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
   initialKind = 'expense',
+  initialCreating = false,
   onClose,
   isEmbedded = false,
 }) => {
@@ -82,16 +90,47 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
     addSubcategory,
     updateSubcategory,
     deleteSubcategory,
+    reorderCategories,
+    transactions,
   } = useLedger();
 
   const [activeTab, setActiveTab] = useState<CategoryKind>(initialKind);
 
   // Main Category creation/editing state
-  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [isAddingCategory, setIsAddingCategory] = useState(Boolean(initialCreating));
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [categoryName, setCategoryName] = useState('');
   const [selectedIcon, setSelectedIcon] = useState('Tag');
-  const [selectedColor, setSelectedColor] = useState('#09090b');
+  const [selectedColor, setSelectedColor] = useState(initialKind === 'income' ? '#10b981' : '#059669');
+
+  // Filter groups and categories by kind
+  const filteredGroups = categoryGroups.filter(g =>
+    activeTab === 'income' ? g.kind === 'income' : g.kind !== 'income'
+  );
+
+  const allCategoriesOfKind: CategoryItem[] = filteredGroups.flatMap(g =>
+    g.categories.filter(c => c.kind === activeTab || (!c.kind && activeTab === 'expense'))
+  );
+
+  const targetGroupId = filteredGroups[0]?.id || categoryGroups[0]?.id || 'grp-essentials';
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(targetGroupId);
+
+  useEffect(() => {
+    if (targetGroupId) {
+      setSelectedGroupId(targetGroupId);
+    }
+  }, [targetGroupId]);
+
+  useEffect(() => {
+    if (initialCreating) {
+      setIsAddingCategory(true);
+      setEditingCategoryId(null);
+    }
+  }, [initialCreating]);
+
+  useEffect(() => {
+    setActiveTab(initialKind);
+  }, [initialKind]);
 
   // Accordion state for viewing/managing subcategories
   const [expandedCatId, setExpandedCatId] = useState<string | null>(null);
@@ -105,24 +144,21 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
     name: string;
   } | null>(null);
 
-  // In-app deletion confirm state
-  const [deletingCatId, setDeletingCatId] = useState<string | null>(null);
-
-  // Filter groups and categories by kind
-  const filteredGroups = categoryGroups.filter(g =>
-    activeTab === 'income' ? g.kind === 'income' : g.kind !== 'income'
-  );
-
-  const allCategoriesOfKind: CategoryItem[] = filteredGroups.flatMap(g =>
-    g.categories.filter(c => c.kind === activeTab || (!c.kind && activeTab === 'expense'))
-  );
-
-  const targetGroupId = filteredGroups[0]?.id || categoryGroups[0]?.id || 'grp-essentials';
+  // In-app deletion confirm states
+  const [catToDelete, setCatToDelete] = useState<CategoryItem | null>(null);
+  const [subcatToDelete, setSubcatToDelete] = useState<{
+    catId: string;
+    catName: string;
+    subId: string;
+    subName: string;
+  } | null>(null);
+  const [justMovedCatId, setJustMovedCatId] = useState<string | null>(null);
 
   const handleStartAddCategory = () => {
     setCategoryName('');
     setSelectedIcon(activeTab === 'income' ? 'Landmark' : 'Tag');
-    setSelectedColor(activeTab === 'income' ? '#16a34a' : '#09090b');
+    setSelectedColor(activeTab === 'income' ? '#10b981' : '#059669');
+    setSelectedGroupId(targetGroupId);
     setEditingCategoryId(null);
     setIsAddingCategory(true);
   };
@@ -130,23 +166,46 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
   const handleStartEditCategory = (cat: CategoryItem) => {
     setCategoryName(cat.name);
     setSelectedIcon(cat.icon || 'Tag');
-    setSelectedColor(cat.color || '#09090b');
+    setSelectedColor(cat.color || (cat.kind === 'income' ? '#10b981' : '#059669'));
+    const parentGrp = categoryGroups.find(g => g.categories.some(c => c.id === cat.id));
+    setSelectedGroupId(parentGrp?.id || targetGroupId);
     setEditingCategoryId(cat.id);
     setIsAddingCategory(true);
+  };
+
+  const handleMoveCategory = (groupId: string, catId: string, direction: 'up' | 'down') => {
+    const targetGroup = categoryGroups.find(g => g.id === groupId);
+    if (!targetGroup) return;
+    const cats = [...targetGroup.categories];
+    const idx = cats.findIndex(c => c.id === catId);
+    if (idx === -1) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= cats.length) return;
+
+    const [moved] = cats.splice(idx, 1);
+    cats.splice(targetIdx, 0, moved);
+    setJustMovedCatId(catId);
+    setTimeout(() => {
+      setJustMovedCatId(prev => (prev === catId ? null : prev));
+    }, 480);
+    reorderCategories(groupId, cats.map(c => c.id));
   };
 
   const handleSaveCategory = (e: React.FormEvent) => {
     e.preventDefault();
     if (!categoryName.trim()) return;
 
+    const chosenGroupId = selectedGroupId || targetGroupId;
+
     if (editingCategoryId) {
       updateCategoryItem(editingCategoryId, {
         name: categoryName.trim(),
         icon: selectedIcon,
         color: selectedColor,
+        groupId: chosenGroupId,
       });
     } else {
-      addCategoryItem(targetGroupId, {
+      addCategoryItem(chosenGroupId, {
         name: categoryName.trim(),
         icon: selectedIcon,
         color: selectedColor,
@@ -218,12 +277,19 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
               setIsAddingCategory(false);
               setExpandedCatId(null);
             }}
-            className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-all ${
+            className={`relative z-10 flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer ${
               activeTab === 'expense'
-                ? 'bg-white dark:bg-zinc-700 text-zinc-950 dark:text-white shadow-xs'
+                ? 'text-zinc-950 dark:text-white'
                 : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
             }`}
           >
+            {activeTab === 'expense' && (
+              <motion.div
+                layoutId="category-manager-kind-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
+                className="absolute inset-0 rounded-xl bg-white dark:bg-zinc-700 -z-10 shadow-xs"
+              />
+            )}
             Expenses ({allCategoriesOfKind.length})
           </button>
           <button
@@ -233,12 +299,19 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
               setIsAddingCategory(false);
               setExpandedCatId(null);
             }}
-            className={`flex-1 py-1.5 text-xs font-semibold rounded-xl transition-all ${
+            className={`relative z-10 flex-1 py-1.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer ${
               activeTab === 'income'
-                ? 'bg-white dark:bg-zinc-700 text-zinc-950 dark:text-white shadow-xs'
+                ? 'text-zinc-950 dark:text-white'
                 : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
             }`}
           >
+            {activeTab === 'income' && (
+              <motion.div
+                layoutId="category-manager-kind-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
+                className="absolute inset-0 rounded-xl bg-white dark:bg-zinc-700 -z-10 shadow-xs"
+              />
+            )}
             Income
           </button>
         </div>
@@ -278,6 +351,23 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                   placeholder="e.g. Groceries, Tech, Housing"
                   className="w-full px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
                   autoFocus
+                />
+              </div>
+
+              {/* Group / Allocation Bucket Picker */}
+              <div>
+                <label className="block text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1">
+                  Allocation Group
+                </label>
+                <CustomSelect
+                  value={selectedGroupId}
+                  onChange={setSelectedGroupId}
+                  ariaLabel="Allocation Group"
+                  options={filteredGroups.map(g => ({
+                    value: g.id,
+                    label: g.name,
+                    subtitle: g.targetAllocationPercent ? `${g.targetAllocationPercent}%` : undefined,
+                  }))}
                 />
               </div>
 
@@ -334,7 +424,20 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="flex items-center justify-end gap-2 pt-1">
+                {editingCategoryId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cat = allCategoriesOfKind.find(c => c.id === editingCategoryId);
+                      if (cat) setCatToDelete(cat);
+                    }}
+                    className="mr-auto px-2.5 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsAddingCategory(false)}
@@ -367,24 +470,48 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
           )}
 
           {/* Categories List with Subcategories Accordion */}
-          <div className="space-y-2">
-            {allCategoriesOfKind.map(cat => {
-              const Icon = getIcon(cat.icon);
-              const isSortLater = cat.isDefaultSortLater || cat.id === 'cat-sort-later';
-              const isExpanded = expandedCatId === cat.id;
-              const subcats = cat.subcategories || [];
+          <LayoutGroup id="category-customizer-list">
+            <div className="space-y-2 p-1 -m-1">
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 pb-1">
+                Use the <span className="font-semibold text-zinc-700 dark:text-zinc-300">Up</span> and <span className="font-semibold text-zinc-700 dark:text-zinc-300">Down</span> arrows to arrange category sequence for Quick Log and Movements.
+              </p>
+              {allCategoriesOfKind.map(cat => {
+                const Icon = getIcon(cat.icon);
+                const isSortLater = cat.isDefaultSortLater || cat.id === 'cat-sort-later';
+                const isExpanded = expandedCatId === cat.id;
+                const subcats = cat.subcategories || [];
 
-              return (
-                <div
-                  key={cat.id}
-                  className="rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-800/50 overflow-hidden transition-all shadow-2xs"
-                >
-                  {/* Category Row */}
-                  <div className="p-3 flex items-center justify-between gap-3">
+                const owningGroup = categoryGroups.find(g => g.categories.some(c => c.id === cat.id));
+                const groupCats = owningGroup
+                  ? owningGroup.categories.filter(c => c.kind === activeTab || (!c.kind && activeTab === 'expense'))
+                  : [];
+                const catIdxInGroup = groupCats.findIndex(c => c.id === cat.id);
+                const isFirstInGroup = catIdxInGroup <= 0;
+                const isLastInGroup = catIdxInGroup === -1 || catIdxInGroup >= groupCats.length - 1;
+                const isJustMoved = justMovedCatId === cat.id;
+
+                return (
+                  <motion.div
+                    key={cat.id}
+                    layout="position"
+                    transition={{ type: 'spring', stiffness: 460, damping: 32, mass: 0.85 }}
+                    className={`rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-800/50 overflow-hidden transition-colors shadow-2xs ${
+                      isJustMoved ? 'ring-2 ring-zinc-400/70 dark:ring-zinc-500/70' : ''
+                    }`}
+                  >
+                    {/* Category Row */}
+                    <div className="p-3 flex items-center justify-between gap-3 group">
                     <div
                       onClick={() => toggleExpandCategory(cat.id)}
-                      className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer select-none"
+                      className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer select-none"
                     >
+                      <div
+                        className="cursor-grab active:cursor-grabbing text-zinc-300 dark:text-zinc-600 group-hover:text-zinc-500 dark:group-hover:text-zinc-400 transition-colors shrink-0"
+                        title="Drag to reorder"
+                      >
+                        <GripVertical className="w-4 h-4" />
+                      </div>
+
                       <div
                         className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-2xs"
                         style={{
@@ -396,13 +523,18 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                       </div>
 
                       <div className="truncate">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-zinc-900 dark:text-white truncate">
                             {cat.name}
                           </span>
                           {isSortLater && (
                             <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
                               Quick Log Default
+                            </span>
+                          )}
+                          {owningGroup && (
+                            <span className="text-[10px] text-zinc-400 dark:text-zinc-500 font-medium bg-zinc-200/60 dark:bg-zinc-700/60 px-1.5 py-0.5 rounded-md">
+                              {owningGroup.name}
                             </span>
                           )}
                         </div>
@@ -412,7 +544,41 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Category Reorder Buttons */}
+                      {owningGroup && (
+                        <div className="flex items-center bg-white dark:bg-zinc-900 rounded-xl p-0.5 border border-zinc-200 dark:border-zinc-700 shadow-2xs">
+                          <motion.button
+                            type="button"
+                            whileTap={isFirstInGroup ? undefined : { scale: 0.78, y: -2 }}
+                            transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                            disabled={isFirstInGroup}
+                            onClick={e => {
+                              e.stopPropagation();
+                              handleMoveCategory(owningGroup.id, cat.id, 'up');
+                            }}
+                            className="p-1 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white disabled:opacity-20 disabled:cursor-not-allowed hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                            title="Move category up"
+                          >
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          </motion.button>
+                          <motion.button
+                            type="button"
+                            whileTap={isLastInGroup ? undefined : { scale: 0.78, y: 2 }}
+                            transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                            disabled={isLastInGroup}
+                            onClick={e => {
+                              e.stopPropagation();
+                              handleMoveCategory(owningGroup.id, cat.id, 'down');
+                            }}
+                            className="p-1 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white disabled:opacity-20 disabled:cursor-not-allowed hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                            title="Move category down"
+                          >
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          </motion.button>
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => toggleExpandCategory(cat.id)}
@@ -425,17 +591,17 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                       <button
                         type="button"
                         onClick={() => handleStartEditCategory(cat)}
-                        className="p-1.5 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 rounded-lg hover:bg-zinc-200/60 dark:hover:bg-zinc-700 transition-colors"
-                        title="Edit category name or icon"
+                        className="px-2 py-1 text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/80 dark:hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+                        title="Edit category"
                       >
-                        <Edit2 className="w-3.5 h-3.5" />
+                        Edit →
                       </button>
 
                       {!isSortLater && (
                         <button
                           type="button"
-                          onClick={() => setDeletingCatId(cat.id)}
-                          className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                          onClick={() => setCatToDelete(cat)}
+                          className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
                           title="Delete category"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -467,34 +633,56 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
 
                       {/* Inline Add Subcategory input */}
                       {addingSubcatForCatId === cat.id && (
-                        <div className="flex items-center gap-1.5 p-1.5 bg-zinc-50 dark:bg-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-700 animate-in fade-in">
+                        <div
+                          className="flex items-center gap-1.5 p-1.5 bg-zinc-50 dark:bg-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-700 animate-in fade-in"
+                          onClick={e => e.stopPropagation()}
+                          onKeyDown={e => e.stopPropagation()}
+                          onKeyUp={e => e.stopPropagation()}
+                        >
                           <input
                             type="text"
                             value={newSubcatName}
                             onChange={e => setNewSubcatName(e.target.value)}
                             placeholder="e.g. Groceries, Coffee, Takeaway..."
-                            className="flex-1 px-2.5 py-1 bg-transparent text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none"
+                            className="flex-1 px-2.5 py-1 bg-transparent text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none min-w-0"
                             autoFocus
                             onKeyDown={e => {
+                              e.stopPropagation();
                               if (e.key === 'Enter') {
                                 e.preventDefault();
                                 handleAddSubcategory(cat.id);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.nativeEvent.stopImmediatePropagation();
+                                setAddingSubcatForCatId(null);
                               }
                             }}
                           />
                           <button
                             type="button"
+                            onMouseDown={e => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
                             onClick={() => handleAddSubcategory(cat.id)}
-                            className="px-2.5 py-1 bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 rounded-lg text-xs font-semibold hover:bg-zinc-800 dark:hover:bg-zinc-200"
+                            className="w-7 h-7 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 flex items-center justify-center shrink-0 transition-colors shadow-2xs cursor-pointer"
+                            title="Add sub-category"
+                            aria-label="Add sub-category"
                           >
-                            Save
+                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                           </button>
                           <button
                             type="button"
+                            onMouseDown={e => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
                             onClick={() => setAddingSubcatForCatId(null)}
-                            className="px-2 py-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
+                            className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300 rounded-lg cursor-pointer"
+                            title="Cancel"
+                            aria-label="Cancel"
                           >
-                            Cancel
+                            <X className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       )}
@@ -514,7 +702,10 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                               return (
                                 <div
                                   key={sub.id}
-                                  className="p-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-xl border border-zinc-300 dark:border-zinc-700 flex items-center gap-1"
+                                  className="p-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-xl border border-zinc-300 dark:border-zinc-700 flex items-center gap-1.5"
+                                  onClick={e => e.stopPropagation()}
+                                  onKeyDown={e => e.stopPropagation()}
+                                  onKeyUp={e => e.stopPropagation()}
                                 >
                                   <input
                                     type="text"
@@ -522,28 +713,50 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                                     onChange={e =>
                                       setEditingSubcat({ ...editingSubcat, name: e.target.value })
                                     }
-                                    className="flex-1 px-2 py-0.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none"
+                                    onBlur={() => {
+                                      if (editingSubcat.name.trim()) {
+                                        handleSaveEditSubcategory();
+                                      } else {
+                                        setEditingSubcat(null);
+                                      }
+                                    }}
+                                    className="flex-1 px-2.5 py-1 bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 focus:border-zinc-950 dark:focus:border-zinc-300 rounded-lg text-xs font-semibold text-zinc-950 dark:text-white focus:outline-none min-w-0 transition-colors"
                                     autoFocus
                                     onKeyDown={e => {
+                                      e.stopPropagation();
                                       if (e.key === 'Enter') {
                                         e.preventDefault();
                                         handleSaveEditSubcategory();
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        e.nativeEvent.stopImmediatePropagation();
+                                        setEditingSubcat(null);
                                       }
                                     }}
                                   />
                                   <button
                                     type="button"
+                                    onMouseDown={e => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                    }}
                                     onClick={handleSaveEditSubcategory}
-                                    className="p-1 text-emerald-600 dark:text-emerald-400 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded"
+                                    className="w-7 h-7 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 flex items-center justify-center shrink-0 transition-colors shadow-2xs cursor-pointer"
                                     title="Save"
+                                    aria-label="Save sub-category"
                                   >
-                                    <Check className="w-3.5 h-3.5" />
+                                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                                   </button>
                                   <button
                                     type="button"
+                                    onMouseDown={e => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                    }}
                                     onClick={() => setEditingSubcat(null)}
-                                    className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded"
+                                    className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded cursor-pointer"
                                     title="Cancel"
+                                    aria-label="Cancel edit"
                                   >
                                     <X className="w-3.5 h-3.5" />
                                   </button>
@@ -577,7 +790,14 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => deleteSubcategory(cat.id, sub.id)}
+                                    onClick={() =>
+                                      setSubcatToDelete({
+                                        catId: cat.id,
+                                        catName: cat.name,
+                                        subId: sub.id,
+                                        subName: sub.name,
+                                      })
+                                    }
                                     className="p-1 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 rounded"
                                     title="Delete sub-category"
                                   >
@@ -591,38 +811,157 @@ export const CategoryManagerContent: React.FC<CategoryManagerContentProps> = ({
                       )}
                     </div>
                   )}
-                </div>
+                </motion.div>
               );
             })}
-          </div>
+            </div>
+          </LayoutGroup>
         </div>
 
-        {/* In-app Deletion Confirm Banner */}
-        {deletingCatId && (
-          <div className="mt-3 p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 rounded-2xl flex items-center justify-between text-xs animate-in fade-in shrink-0">
-            <span className="text-rose-900 dark:text-rose-300 font-medium">
-              Delete this main category? Sub-categories will also be removed.
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setDeletingCatId(null)}
-                className="px-2.5 py-1 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  deleteCategoryItem(deletingCatId);
-                  setDeletingCatId(null);
-                }}
-                className="px-3 py-1 rounded-xl bg-rose-600 text-white font-bold shadow-xs hover:bg-rose-700"
-              >
-                Delete
-              </button>
+        {/* Category Deletion Confirmation Modal */}
+        {catToDelete && typeof document !== 'undefined' && createPortal(
+          <div className="fixed inset-0 z-[130] bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
+            <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-sm w-full p-5 space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5 stroke-[2.2]" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-zinc-950 dark:text-white">Delete Category</h4>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">Confirm permanent deletion</p>
+                </div>
+              </div>
+
+              <div className="p-3.5 bg-zinc-50 dark:bg-zinc-800/60 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/60 space-y-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="w-5 h-5 rounded-lg flex items-center justify-center text-white shrink-0"
+                    style={{ backgroundColor: catToDelete.color || '#09090b' }}
+                  >
+                    {React.createElement(getIcon(catToDelete.icon || 'Tag'), { className: 'w-3 h-3' })}
+                  </span>
+                  <span className="font-bold text-xs text-zinc-900 dark:text-zinc-100">{catToDelete.name}</span>
+                  <span className="text-[10px] uppercase font-semibold text-zinc-400 ml-auto capitalize">
+                    {catToDelete.kind || 'expense'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-zinc-600 dark:text-zinc-400 space-y-1 pt-1.5 border-t border-zinc-200/60 dark:border-zinc-700/60">
+                  <div className="flex justify-between">
+                    <span>Sub-categories:</span>
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                      {catToDelete.subcategories?.length || 0}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Recorded movements:</span>
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                      {transactions.filter(t => t.categoryId === catToDelete.id).length}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                {(() => {
+                  const txCount = transactions.filter(t => t.categoryId === catToDelete.id).length;
+                  if (txCount > 0) {
+                    return (
+                      <>
+                        <strong>{txCount} transactions</strong> are filed under &quot;{catToDelete.name}&quot;. They will remain in your history, but their category will be unassigned.
+                      </>
+                    );
+                  }
+                  return `Are you sure you want to delete "${catToDelete.name}" and any associated sub-categories?`;
+                })()}
+              </p>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCatToDelete(null)}
+                  className="flex-1 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteCategoryItem(catToDelete.id);
+                    if (editingCategoryId === catToDelete.id) {
+                      setIsAddingCategory(false);
+                      setEditingCategoryId(null);
+                    }
+                    setCatToDelete(null);
+                  }}
+                  className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors shadow-xs"
+                >
+                  Confirm Delete
+                </button>
+              </div>
             </div>
-          </div>
+          </div>,
+          document.body
+        )}
+
+        {/* Sub-category Deletion Confirmation Modal */}
+        {subcatToDelete && typeof document !== 'undefined' && createPortal(
+          <div className="fixed inset-0 z-[130] bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
+            <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-sm w-full p-5 space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5 stroke-[2.2]" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-zinc-950 dark:text-white">Delete Sub-category</h4>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">Remove sub-tag from category</p>
+                </div>
+              </div>
+
+              <div className="p-3.5 bg-zinc-50 dark:bg-zinc-800/60 rounded-2xl border border-zinc-200/80 dark:border-zinc-700/60 space-y-1.5">
+                <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100 flex items-center justify-between">
+                  <span>{subcatToDelete.subName}</span>
+                  <span className="text-[10px] text-zinc-400 font-normal">in {subcatToDelete.catName}</span>
+                </div>
+                <div className="text-[11px] text-zinc-600 dark:text-zinc-400 flex justify-between pt-1 border-t border-zinc-200/60 dark:border-zinc-700/60">
+                  <span>Movements with this sub-tag:</span>
+                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                    {
+                      transactions.filter(
+                        t =>
+                          t.categoryId === subcatToDelete.catId &&
+                          t.subcategoryId === subcatToDelete.subId
+                      ).length
+                    }
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                Existing transactions will retain their main category <strong>{subcatToDelete.catName}</strong>, but will lose this sub-category tag.
+              </p>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSubcatToDelete(null)}
+                  className="flex-1 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteSubcategory(subcatToDelete.catId, subcatToDelete.subId);
+                    setSubcatToDelete(null);
+                  }}
+                  className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors shadow-xs"
+                >
+                  Confirm Delete
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
         )}
 
         {/* Footer when not embedded */}
@@ -651,14 +990,46 @@ export const CategoryCustomizerModal: React.FC<CategoryCustomizerModalProps> = (
   isOpen,
   onClose,
   initialKind = 'expense',
+  initialCreating = false,
+  zIndexClass = 'z-[90]',
 }) => {
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
-  return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
-      <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 shadow-2xl max-w-xl w-full p-4 sm:p-6 relative text-xs text-zinc-900 dark:text-zinc-100 transition-colors max-h-[90vh] flex flex-col">
-        <CategoryManagerContent initialKind={initialKind} onClose={onClose} isEmbedded={false} />
-      </div>
-    </div>
+  if (!isOpen || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      onClick={e => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className={`fixed inset-0 ${zIndexClass} overflow-y-auto bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 cursor-pointer`}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
+        onClick={e => e.stopPropagation()}
+        className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 shadow-2xl max-w-xl w-full p-4 sm:p-6 relative text-xs text-zinc-900 dark:text-zinc-100 transition-colors max-h-[90vh] flex flex-col cursor-default"
+      >
+        <CategoryManagerContent
+          initialKind={initialKind}
+          initialCreating={initialCreating}
+          onClose={onClose}
+          isEmbedded={false}
+        />
+      </motion.div>
+    </motion.div>,
+    document.body
   );
 };

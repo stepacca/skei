@@ -41,10 +41,12 @@ service cloud.firestore {
         && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150))
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
         && (!('currency' in data) || (data.currency is string && data.currency.size() <= 10))
+        && (!('recentCurrencies' in data) || (data.recentCurrencies is list && data.recentCurrencies.size() <= 15))
         && (!('lastSyncedAt' in data) || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 100))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100))
-        && (!('seedV2Applied' in data) || data.seedV2Applied is bool);
+        && (!('seedV2Applied' in data) || data.seedV2Applied is bool)
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool);
     }
 
     function isValidAccount(data) {
@@ -58,6 +60,10 @@ service cloud.firestore {
         && (!('color' in data) || (data.color is string && data.color.size() <= 50))
         && (!('icon' in data) || (data.icon is string && data.icon.size() <= 50))
         && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('isDefault' in data) || data.isDefault is bool)
+        && (!('order' in data) || data.order is number || data.order is int)
+        && (!('lastReconciledAt' in data) || (data.lastReconciledAt is string && data.lastReconciledAt.size() <= 100))
+        && (!('lastReconciledBalance' in data) || data.lastReconciledBalance is number || data.lastReconciledBalance is int)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
     }
@@ -70,6 +76,7 @@ service cloud.firestore {
         && (!('kind' in data) || data.kind in ['expense', 'income'])
         && (!('description' in data) || (data.description is string && data.description.size() <= 255))
         && (!('categories' in data) || data.categories is list)
+        && (!('order' in data) || data.order is number || data.order is int)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
     }
@@ -93,6 +100,7 @@ service cloud.firestore {
         && data.id is string && isValidId(data.id)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
         && data.emoji is string && data.emoji.size() <= 10
+        && (!('order' in data) || data.order is number || data.order is int)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
     }
@@ -111,12 +119,52 @@ service cloud.firestore {
         && (!('occasionGroupId' in data) || (data.occasionGroupId is string && isValidId(data.occasionGroupId)))
         && (!('owedByPersonId' in data) || (data.owedByPersonId is string && isValidId(data.owedByPersonId)))
         && (!('owedAmount' in data) || data.owedAmount is number || data.owedAmount is int)
+        && (!('originalOwedAmount' in data) || data.originalOwedAmount is number || data.originalOwedAmount is int)
+        && (!('originalAmount' in data) || data.originalAmount is number || data.originalAmount is int)
+        && (!('originalCurrency' in data) || (data.originalCurrency is string && data.originalCurrency.size() > 0 && data.originalCurrency.size() <= 10))
+        && (!('mainCurrency' in data) || (data.mainCurrency is string && data.mainCurrency.size() > 0 && data.mainCurrency.size() <= 10))
+        && (!('exchangeRate' in data) || data.exchangeRate is number || data.exchangeRate is int)
+        && (!('rateSource' in data) || data.rateSource in ['auto', 'manual', 'fallback', 'pending'])
+        && (!('isRateUnconfirmed' in data) || data.isRateUnconfirmed is bool)
+        && (!('receivedAmount' in data) || data.receivedAmount is number || data.receivedAmount is int)
+        && (!('conversionDifference' in data) || data.conversionDifference is number || data.conversionDifference is int)
         && (!('isSettled' in data) || data.isSettled is bool)
         && (!('settledAt' in data) || (data.settledAt is string && data.settledAt.size() <= 100))
         && (!('settledRepaymentId' in data) || (data.settledRepaymentId is string && isValidId(data.settledRepaymentId)))
         && (!('varianceTag' in data) || (data.varianceTag is string && data.varianceTag.size() <= 50))
         && (!('tags' in data) || data.tags is list)
+        && (!('location' in data) || (data.location is map && data.location.name is string && data.location.name.size() <= 255 && (data.location.lat is number || data.location.lat is int) && (data.location.lng is number || data.location.lng is int)))
         && (!('note' in data) || (data.note is string && data.note.size() <= 255))
+        && (!('isNoteCustom' in data) || data.isNoteCustom is bool)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && (!('recurringRuleId' in data) || (data.recurringRuleId is string && isValidId(data.recurringRuleId)))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidRecurringMovement(data) {
+      return data.keys().hasAll(['id', 'type', 'amount', 'accountId', 'frequency', 'startDate', 'nextDueDate', 'isActive'])
+        && data.id is string && isValidId(data.id)
+        && data.type in ['expense', 'income', 'transfer']
+        && (data.amount is number || data.amount is int)
+        && data.accountId is string && isValidId(data.accountId)
+        && data.frequency in ['daily', 'weekly', 'monthly', 'yearly', 'custom']
+        && (!('interval' in data) || data.interval is number || data.interval is int)
+        && (!('dayOfMonth' in data) || data.dayOfMonth is number || data.dayOfMonth is int)
+        && (!('dayOfWeek' in data) || data.dayOfWeek is number || data.dayOfWeek is int)
+        && data.startDate is string && data.startDate.size() <= 100
+        && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 100))
+        && (!('lastGeneratedDate' in data) || (data.lastGeneratedDate is string && data.lastGeneratedDate.size() <= 100))
+        && data.nextDueDate is string && data.nextDueDate.size() <= 100
+        && data.isActive is bool
+        && (!('toAccountId' in data) || (data.toAccountId is string && isValidId(data.toAccountId)))
+        && (!('categoryId' in data) || (data.categoryId is string && isValidId(data.categoryId)))
+        && (!('subcategoryId' in data) || (data.subcategoryId is string && isValidId(data.subcategoryId)))
+        && (!('groupId' in data) || (data.groupId is string && isValidId(data.groupId)))
+        && (!('occasionGroupId' in data) || (data.occasionGroupId is string && isValidId(data.occasionGroupId)))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 255))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && (!('tags' in data) || data.tags is list)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
     }
@@ -141,11 +189,17 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(groupId);
       }
 
-      // Groups & Occasions
+      // Groups & Occasions / Tags
       match /groups/{groupId} {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId) && isValidId(groupId) && isValidGroupOccasion(incoming());
         allow delete: if isOwner(userId) && isValidId(groupId);
+      }
+
+      match /tags/{tagId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(tagId) && isValidGroupOccasion(incoming());
+        allow delete: if isOwner(userId) && isValidId(tagId);
       }
 
       // People & Debts
@@ -160,6 +214,13 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId) && isValidId(transactionId) && isValidTransaction(incoming());
         allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      // Recurring Movements
+      match /recurringMovements/{recurringId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(recurringId) && isValidRecurringMovement(incoming());
+        allow delete: if isOwner(userId) && isValidId(recurringId);
       }
     }
   }

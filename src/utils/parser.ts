@@ -12,6 +12,7 @@ export function parseNaturalLanguageInput(
 
   let type: TransactionType = 'expense';
   let amount: number | undefined;
+  let currency: string | undefined;
   let accountId: string | undefined;
   let toAccountId: string | undefined;
   let categoryId: string | undefined;
@@ -49,14 +50,27 @@ export function parseNaturalLanguageInput(
     confidence += 0.25;
   }
 
-  // 2. Extract Amount
-  // Matches "$123.45", "123.45", "$123", "120"
-  const amountMatch = text.match(/(?:\$|\b)(\d+(?:\.\d{1,2})?)\b/);
+  // 2. Extract Amount & Optional Currency
+  // Matches "€123,45", "100 BAM", "$123.45", "£40", "120 CHF"
+  const amountMatch = text.match(/(?:([€$£¥₺])\s*)?(\d+(?:[.,]\d{1,2})?)(?:\s*([A-Za-z]{3}|[€$£¥₺]))?\b/);
   if (amountMatch) {
-    const val = parseFloat(amountMatch[1]);
+    const val = parseFloat(amountMatch[2].replace(',', '.'));
     if (!isNaN(val) && val > 0) {
       amount = val;
       confidence += 0.35;
+      const token = (amountMatch[1] || amountMatch[3] || '').toUpperCase();
+      const symbolMap: Record<string, string> = {
+        '€': 'EUR',
+        '$': 'USD',
+        '£': 'GBP',
+        '¥': 'JPY',
+        '₺': 'TRY',
+      };
+      if (symbolMap[token]) {
+        currency = symbolMap[token];
+      } else if (/^[A-Z]{3}$/.test(token)) {
+        currency = token;
+      }
     }
   }
 
@@ -177,6 +191,7 @@ export function parseNaturalLanguageInput(
 
   return {
     amount,
+    currency,
     type,
     accountId,
     toAccountId,

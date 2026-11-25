@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import { useLedger } from '../context/LedgerContext';
 import { Cloud, Smartphone, AlertTriangle, Check, Layers, RefreshCw } from 'lucide-react';
+import { BACKDROP_TRANSITION, SPRING_MODAL } from '../utils/motion';
 
 export const SyncConflictModal: React.FC = () => {
   const { pendingConflict, resolveConflict } = useLedger();
   const [isResolving, setIsResolving] = useState(false);
-
-  if (!pendingConflict) return null;
 
   const handleResolve = async (resolution: 'merge' | 'cloud' | 'local') => {
     try {
@@ -18,8 +18,24 @@ export const SyncConflictModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-      <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-lg w-full p-6 space-y-5">
+    <AnimatePresence>
+      {pendingConflict && (
+        <motion.div
+          key="sync-conflict-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={BACKDROP_TRANSITION}
+          className="fixed inset-0 z-50 bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <motion.div
+            key="sync-conflict-card"
+            initial={{ opacity: 0, scale: 0.95, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 10 }}
+            transition={SPRING_MODAL}
+            className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-lg w-full p-6 space-y-5"
+          >
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
             <AlertTriangle className="w-5 h-5 stroke-[2.2]" />
@@ -129,7 +145,9 @@ export const SyncConflictModal: React.FC = () => {
         <p className="text-[11px] text-zinc-400 dark:text-zinc-500 text-center">
           Smart Merge compares individual item timestamps so concurrent additions on different devices are both kept.
         </p>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

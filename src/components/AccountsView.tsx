@@ -1,7 +1,13 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { motion, AnimatePresence } from 'motion/react';
 import { useLedger, PersonDebtSummary } from '../context/LedgerContext';
 import { Account, AccountType, Person, Transaction } from '../types';
 import { getIcon } from '../utils/icons';
+import { resolveAccountColor } from '../utils/colors';
+import { useTheme } from '../context/ThemeContext';
+import { parseItalianNumber, normalizeDecimalInput, numberToInputString, getLocalTodayDateString } from '../utils/format';
+import { ACCORDION_TRANSITION, BACKDROP_TRANSITION, SPRING_MODAL } from '../utils/motion';
 import {
   CreditCard,
   Plus,
@@ -18,17 +24,21 @@ import {
   ChevronDown,
   ChevronUp,
   AlertCircle,
-  Sparkles,
   FolderKanban,
+  Tag,
   Pin,
 } from 'lucide-react';
-import { GroupManageModal } from './GroupManageModal';
+import { CustomSelect } from './CustomSelect';
+import { TagManageModal } from './TagManageModal';
+import { AccountEditModal } from './AccountEditModal';
+import { PersonEditModal } from './PersonEditModal';
 
 interface AccountsViewProps {
   onOpenTransfer: (fromId?: string, toId?: string) => void;
 }
 
 export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) => {
+  const { resolvedTheme } = useTheme();
   const {
     accounts,
     calculatedBalances,
@@ -39,10 +49,14 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
     groupSummaries,
     personDebtSummaries,
     totalPendingOwed,
+    mainCurrency,
+    mainCurrencySymbol,
+    formatCurrency,
     formatEUR,
     addAccount,
     updateAccount,
     deleteAccount,
+    setDefaultAccount,
     addPerson,
     updatePerson,
     deletePerson,
@@ -54,19 +68,12 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
 
   // Account Modal state
-  const [isAddAccountModalOpen, setIsAddAccountModalOpen] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
-  const [formName, setFormName] = useState('');
-  const [formType, setFormType] = useState<AccountType>('checking');
-  const [formBalance, setFormBalance] = useState('');
-  const [formInstitution, setFormInstitution] = useState('');
 
   // Person Modal state (Add / Edit)
   const [isPersonModalOpen, setIsPersonModalOpen] = useState(false);
   const [editingPerson, setEditingPerson] = useState<Person | null>(null);
-  const [personName, setPersonName] = useState('');
-  const [personEmoji, setPersonEmoji] = useState('👤');
-  const [personDeleteError, setPersonDeleteError] = useState<string | null>(null);
 
   // Repayment Modal state
   const [repaymentPerson, setRepaymentPerson] = useState<PersonDebtSummary | null>(null);
@@ -74,10 +81,22 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
   const [actualReceivedInput, setActualReceivedInput] = useState<string>('');
   const [repaymentAccountId, setRepaymentAccountId] = useState<string>('');
   const [repaymentDate, setRepaymentDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
+    () => getLocalTodayDateString()
   );
   const [repaymentNote, setRepaymentNote] = useState<string>('');
-  const [accountToDelete, setAccountToDelete] = useState<Account | null>(null);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isPersonModalOpen) setIsPersonModalOpen(false);
+        if (isAccountModalOpen) setIsAccountModalOpen(false);
+        if (isGroupModalOpen) setIsGroupModalOpen(false);
+        if (repaymentPerson) setRepaymentPerson(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPersonModalOpen, isAccountModalOpen, isGroupModalOpen, repaymentPerson]);
 
   // Collapsible People & Recoverable Debts section (defaults to true if there are pending debts)
   const [isPeopleSectionOpen, setIsPeopleSectionOpen] = useState(() => totalPendingOwed > 0);
@@ -97,102 +116,26 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
   };
 
   // Open Add Account modal
+  // Open Add Account modal
   const handleOpenAddAccount = () => {
-    setFormName('');
-    setFormType('checking');
-    setFormBalance('0');
-    setFormInstitution('');
     setEditingAccount(null);
-    setIsAddAccountModalOpen(true);
+    setIsAccountModalOpen(true);
   };
 
   const handleOpenEditAccount = (acc: Account) => {
     setEditingAccount(acc);
-    setFormName(acc.name);
-    setFormType(acc.type);
-    setFormBalance(acc.initialBalance.toString());
-    setFormInstitution(acc.institution || '');
-    setIsAddAccountModalOpen(true);
-  };
-
-  const handleSaveAccount = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formName.trim()) return;
-
-    const initial = parseFloat(formBalance) || 0;
-    const iconForType: Record<AccountType, string> = {
-      checking: 'Landmark',
-      savings: 'Vault',
-      credit: 'CreditCard',
-      cash: 'Banknote',
-      investment: 'TrendingUp',
-    };
-
-    if (editingAccount) {
-      updateAccount(editingAccount.id, {
-        name: formName.trim(),
-        type: formType,
-        initialBalance: initial,
-        institution: formInstitution.trim() || undefined,
-        icon: iconForType[formType],
-      });
-    } else {
-      addAccount({
-        name: formName.trim(),
-        type: formType,
-        initialBalance: initial,
-        currency: 'EUR',
-        color: '#09090b',
-        icon: iconForType[formType],
-        institution: formInstitution.trim() || undefined,
-      });
-    }
-
-    setIsAddAccountModalOpen(false);
+    setIsAccountModalOpen(true);
   };
 
   // Open Add / Edit Person modal
   const handleOpenAddPerson = () => {
     setEditingPerson(null);
-    setPersonName('');
-    setPersonEmoji('👤');
-    setPersonDeleteError(null);
     setIsPersonModalOpen(true);
   };
 
   const handleOpenEditPerson = (p: Person) => {
     setEditingPerson(p);
-    setPersonName(p.name);
-    setPersonEmoji(p.emoji);
-    setPersonDeleteError(null);
     setIsPersonModalOpen(true);
-  };
-
-  const handleSavePerson = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!personName.trim()) return;
-
-    if (editingPerson) {
-      updatePerson(editingPerson.id, {
-        name: personName.trim(),
-        emoji: personEmoji || '👤',
-      });
-    } else {
-      addPerson({
-        name: personName.trim(),
-        emoji: personEmoji || '👤',
-      });
-    }
-    setIsPersonModalOpen(false);
-  };
-
-  const handleDeletePerson = (id: string) => {
-    const res = deletePerson(id);
-    if (!res.success) {
-      setPersonDeleteError(res.error || 'Cannot delete person.');
-    } else {
-      setIsPersonModalOpen(false);
-    }
   };
 
   // Open Repayment Modal
@@ -201,9 +144,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
     // Pre-select all open transactions by default
     const openIds = summary.openTransactions.map(t => t.id);
     setSelectedTxIds(openIds);
-    setActualReceivedInput(summary.totalOwed.toFixed(2));
+    setActualReceivedInput(numberToInputString(summary.totalOwed));
     setRepaymentAccountId(accounts[0]?.id || '');
-    setRepaymentDate(new Date().toISOString().split('T')[0]);
+    setRepaymentDate(getLocalTodayDateString());
     setRepaymentNote('');
   };
 
@@ -219,7 +162,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
             (s, t) => s + (Number(t.owedAmount !== undefined ? t.owedAmount : t.amount) || 0),
             0
           );
-        setActualReceivedInput(sum.toFixed(2));
+        setActualReceivedInput(numberToInputString(sum));
       }
       return next;
     });
@@ -231,10 +174,10 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
     if (select) {
       const allIds = repaymentPerson.openTransactions.map(t => t.id);
       setSelectedTxIds(allIds);
-      setActualReceivedInput(repaymentPerson.totalOwed.toFixed(2));
+      setActualReceivedInput(numberToInputString(repaymentPerson.totalOwed));
     } else {
       setSelectedTxIds([]);
-      setActualReceivedInput('0.00');
+      setActualReceivedInput('0,00');
     }
   };
 
@@ -246,7 +189,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
       .reduce((s, t) => s + (Number(t.owedAmount !== undefined ? t.owedAmount : t.amount) || 0), 0);
   }, [repaymentPerson, selectedTxIds]);
 
-  const actualReceivedNum = parseFloat(actualReceivedInput) || 0;
+  const actualReceivedNum = parseItalianNumber(actualReceivedInput);
   const repaymentDifference = Number((actualReceivedNum - selectedExpectedSubtotal).toFixed(2));
 
   const handleConfirmRepayment = (e: React.FormEvent) => {
@@ -274,15 +217,26 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
   const POPULAR_EMOJIS = ['👨‍👩‍👦', '👤', '👩', '👨', '🤝', '💼', '🏖️', '🍕', '🏠', '❤️', '🚗', '🎓'];
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto pb-16">
+    <div className="space-y-6 w-full max-w-lg md:max-w-5xl mx-auto pb-16 min-w-0">
       {/* Top Banner / Summary Strip */}
       <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors">
         <div>
           <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 dark:text-zinc-500 block mb-1">
             Total Net Balance (All Accounts)
           </span>
-          <div className="text-3xl sm:text-4xl font-mono font-bold text-zinc-950 dark:text-white tabular-nums">
-            {formatEUR(totalNetWorth)}
+          <div className="overflow-hidden">
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.div
+                key={totalNetWorth.toFixed(2)}
+                initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -8, scale: 0.96 }}
+                transition={{ type: 'spring', stiffness: 440, damping: 30 }}
+                className="text-3xl sm:text-4xl font-mono font-bold text-zinc-950 dark:text-white tabular-nums"
+              >
+                {formatEUR(totalNetWorth)}
+              </motion.div>
+            </AnimatePresence>
           </div>
           <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 flex items-center gap-1.5 flex-wrap">
             <span>
@@ -297,8 +251,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
             {totalPendingOwed > 0 && (
               <>
                 <span>·</span>
-                <span className="text-amber-700 dark:text-amber-400 font-medium">
-                  {formatEUR(totalPendingOwed)} to recover from people
+                <span className="text-amber-700 dark:text-amber-400 font-medium tabular-nums">
+                  {formatEUR(totalPendingOwed)} owed to you
                 </span>
               </>
             )}
@@ -306,258 +260,301 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
         </div>
 
         <div className="flex items-center gap-2">
-          <button
+          <motion.button
+            whileTap={{ scale: 0.95 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 25 }}
             onClick={() => onOpenTransfer()}
-            className="px-3 py-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-xl transition-colors flex items-center gap-1.5"
+            className="px-3 py-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
             <span>Transfer Money</span>
-          </button>
-          <button
+          </motion.button>
+          <motion.button
+            whileTap={{ scale: 0.95 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 25 }}
             onClick={handleOpenAddAccount}
-            className="px-2.5 py-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100 border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-300 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 rounded-xl shadow-2xs transition-all flex items-center gap-1"
+            className="px-2.5 py-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100 border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-300 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 rounded-xl shadow-2xs transition-all flex items-center gap-1 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Account</span>
-          </button>
+          </motion.button>
         </div>
       </div>
 
       {/* ========================================================================= */}
-      {/* PEOPLE & DEBT RECOVERY SECTION ("Someone owes me for this") */}
+      {/* PEOPLE & OWED BALANCES SECTION */}
       {/* ========================================================================= */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between px-1">
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between px-1 gap-2">
           <button
             type="button"
             onClick={() => setIsPeopleSectionOpen(prev => !prev)}
-            className="flex items-center gap-2 group text-left focus:outline-none"
+            className="flex items-center gap-1.5 group text-left focus:outline-none cursor-pointer min-w-0"
           >
-            <h2 className="text-xs font-bold text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-950 dark:group-hover:text-white uppercase tracking-wider flex items-center gap-1.5 transition-colors">
+            <h2 className="text-xs font-bold text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-950 dark:group-hover:text-white uppercase tracking-wider flex items-center gap-1.5 transition-colors shrink-0">
               <Users className="w-3.5 h-3.5 text-zinc-400" />
-              <span>People & Recoverable Debts ({personDebtSummaries.length})</span>
+              <span>People ({personDebtSummaries.length})</span>
             </h2>
             {totalPendingOwed > 0 && (
-              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                Pending: {formatEUR(totalPendingOwed)}
+              <span className="text-[11px] font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-400 truncate">
+                · {formatEUR(totalPendingOwed)} owed
               </span>
             )}
-            <div className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 transition-colors">
-              {isPeopleSectionOpen ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
+            <div className="p-0.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 transition-colors shrink-0">
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                  isPeopleSectionOpen ? 'rotate-180' : ''
+                }`}
+              />
             </div>
           </button>
 
-          <button
+          <motion.button
+            whileTap={{ scale: 0.95 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 25 }}
+            type="button"
             onClick={handleOpenAddPerson}
-            className="px-2.5 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-300 border border-dashed border-amber-300 dark:border-amber-700/60 hover:border-amber-600 dark:hover:border-amber-500 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/40 rounded-xl shadow-2xs transition-all flex items-center gap-1"
+            className="px-2.5 py-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100 border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-300 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 rounded-xl shadow-2xs transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+            <Plus className="w-3.5 h-3.5" />
             <span>Add Person</span>
-          </button>
+          </motion.button>
         </div>
 
-        {isPeopleSectionOpen && (
-          <div className="space-y-3 animate-in fade-in duration-150">
-            {personDebtSummaries.length === 0 ? (
-              <div className="p-6 bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 text-center space-y-2">
-                <div className="w-10 h-10 mx-auto rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 flex items-center justify-center text-lg">
-                  👥
-                </div>
-                <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">No people tracked yet</p>
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Track who owes you for shared dinners, groceries, or group expenses.
-                </p>
-                <button
-                  type="button"
-                  onClick={handleOpenAddPerson}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 shadow-xs transition-colors"
-                >
-                  + Add Person
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {personDebtSummaries.map(summary => {
-                  const isExpanded = !!expandedPersonIds[summary.person.id];
-                  const hasOpen = summary.totalOwed > 0;
-
-                  return (
-                    <div
-                      key={summary.person.id}
-                      className={`bg-white dark:bg-zinc-900 rounded-2xl border transition-all shadow-xs ${
-                        hasOpen
-                          ? 'border-amber-200/90 dark:border-amber-900/60 hover:border-amber-300 dark:hover:border-amber-700'
-                          : 'border-zinc-200/90 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
-                      } p-4 sm:p-5 flex flex-col justify-between`}
+        <AnimatePresence initial={false}>
+          {isPeopleSectionOpen && (
+            <motion.div
+              key="people-section-list"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={ACCORDION_TRANSITION}
+              className="overflow-hidden -mx-1.5 -my-1.5"
+            >
+              <div className="p-1.5 space-y-2.5">
+                {personDebtSummaries.length === 0 ? (
+                  <div className="p-4 bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 flex items-center justify-center text-sm shrink-0">
+                        👥
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">No people added yet</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                          Track who owes you for shared expenses.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddPerson}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 shadow-xs transition-all active:scale-95 shrink-0 cursor-pointer"
                     >
-                      <div>
-                        {/* Person Card Top Header */}
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-100 dark:border-amber-900/40 flex items-center justify-center text-2xl shrink-0 shadow-xs">
-                              {summary.person.emoji}
-                            </div>
-                            <div className="truncate">
-                              <div className="flex items-center gap-2">
-                                <h3 className="text-base font-bold text-zinc-950 dark:text-white truncate leading-tight">
+                      + Add Person
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {personDebtSummaries.map(summary => {
+                      const isExpanded = !!expandedPersonIds[summary.person.id];
+                      const hasOpen = summary.totalOwed > 0;
+                      const totalItemsCount = summary.openCount + summary.settledTransactions.length;
+
+                      return (
+                        <motion.div
+                          key={summary.person.id}
+                          whileHover={{ y: -2, scale: 1.01 }}
+                          whileTap={{ scale: 0.99 }}
+                          transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+                          className={`bg-white dark:bg-zinc-900 rounded-2xl border transition-colors shadow-2xs ${
+                            hasOpen
+                              ? 'border-amber-200/90 dark:border-amber-900/60 hover:border-amber-300 dark:hover:border-amber-700'
+                              : 'border-zinc-200/90 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                          } p-3 sm:p-3.5 flex flex-col justify-between cursor-default`}
+                        >
+                          {/* Compact Top Row: Avatar + Name + Owed Balance */}
+                          <div className="flex items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className={`w-8 h-8 rounded-xl flex items-center justify-center text-base shrink-0 ${
+                                  hasOpen
+                                    ? 'bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-900/50'
+                                    : 'bg-zinc-100 dark:bg-zinc-800'
+                                }`}
+                              >
+                                {summary.person.emoji}
+                              </div>
+                              <div className="min-w-0">
+                                <h3 className="text-[13px] font-bold text-zinc-950 dark:text-white truncate leading-tight">
                                   {summary.person.name}
                                 </h3>
-                              </div>
-                              <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5">
-                                {hasOpen ? (
-                                  <span className="font-medium text-amber-700 dark:text-amber-400">
-                                    {summary.openCount} open {summary.openCount === 1 ? 'item' : 'items'}
-                                  </span>
-                                ) : (
-                                  <span className="text-zinc-400 dark:text-zinc-500">All debts settled</span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              onClick={() => handleOpenEditPerson(summary.person)}
-                              className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
-                              title="Edit person"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Owed Amount Row */}
-                        <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-baseline justify-between">
-                          <div>
-                            <span className="text-[10px] text-zinc-400 dark:text-zinc-500 uppercase tracking-wider block font-medium">
-                              {hasOpen ? 'Owes you' : 'Current balance'}
-                            </span>
-                            <div
-                              className={`text-2xl font-mono font-bold tracking-tight tabular-nums ${
-                                hasOpen ? 'text-amber-700 dark:text-amber-400' : 'text-zinc-400 dark:text-zinc-500'
-                              }`}
-                            >
-                              {formatEUR(summary.totalOwed)}
-                            </div>
-                          </div>
-
-                          {summary.totalSettled > 0 && (
-                            <div className="text-right">
-                              <span className="text-[10px] text-zinc-400 dark:text-zinc-500 uppercase tracking-wider block font-medium">
-                                Recovered
-                              </span>
-                              <span className="text-xs font-mono font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                {formatEUR(summary.totalSettled)}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Person Card Actions */}
-                      <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-2">
-                        {hasOpen ? (
-                          <button
-                            onClick={() => handleOpenRepayment(summary)}
-                            className="flex-1 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-1.5"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Received ({formatEUR(summary.totalOwed)})</span>
-                          </button>
-                        ) : (
-                          <button
-                            disabled
-                            className="flex-1 py-2 px-3 bg-zinc-100 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 rounded-xl text-xs font-semibold cursor-not-allowed flex items-center justify-center gap-1.5"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
-                            <span>No Pending Debts</span>
-                          </button>
-                        )}
-
-                        <button
-                          onClick={() => togglePersonExpand(summary.person.id)}
-                          className="py-2 px-3 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-700 dark:text-zinc-300 transition-colors flex items-center gap-1 shrink-0"
-                          title={isExpanded ? 'Hide items' : 'View open and past items'}
-                        >
-                          <span>{summary.openCount + summary.settledTransactions.length} items</span>
-                          {isExpanded ? (
-                            <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-                          )}
-                        </button>
-                      </div>
-
-                      {/* Expanded items list */}
-                      {isExpanded && (
-                        <div className="mt-3 pt-3 border-t border-zinc-100 dark:border-zinc-800 space-y-2 animate-in fade-in">
-                          <div className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
-                            Open Expenses ({summary.openCount})
-                          </div>
-                          {summary.openTransactions.length === 0 ? (
-                            <div className="text-xs text-zinc-400 dark:text-zinc-500 italic py-1">No open items.</div>
-                          ) : (
-                            <div className="space-y-1.5">
-                              {summary.openTransactions.map(t => {
-                                const cat = findCategory(t.categoryId);
-                                return (
-                                  <div
-                                    key={t.id}
-                                    className="p-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-800/40 flex items-center justify-between text-xs gap-2"
-                                  >
-                                    <div className="min-w-0 truncate">
-                                      <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                                        {t.note || cat?.name || 'Expense'}
-                                      </div>
-                                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-1.5">
-                                        <span>{t.date}</span>
-                                        {cat && <span>· {cat.name}</span>}
-                                      </div>
-                                    </div>
-                                    <div className="text-right shrink-0">
-                                      <div className="font-mono font-bold text-amber-800 dark:text-amber-400">
-                                        {formatEUR(t.owedAmount !== undefined ? t.owedAmount : t.amount)}
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          {summary.settledTransactions.length > 0 && (
-                            <div className="pt-2">
-                              <div className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1">
-                                Recently Recovered ({summary.settledTransactions.length})
-                              </div>
-                              <div className="space-y-1">
-                                {summary.settledTransactions.slice(0, 3).map(t => (
-                                  <div
-                                    key={t.id}
-                                    className="p-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/60 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400"
-                                  >
-                                    <span className="truncate">{t.note || 'Expense'}</span>
-                                    <span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
-                                      {formatEUR(t.owedAmount || t.amount)}
+                                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5 flex items-center gap-1">
+                                  {hasOpen ? (
+                                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                                      {summary.openCount} open
                                     </span>
-                                  </div>
-                                ))}
+                                  ) : (
+                                    <span className="text-zinc-400 dark:text-zinc-500">All settled</span>
+                                  )}
+                                  {summary.totalSettled > 0 && (
+                                    <>
+                                      <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                                      <span className="font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                                        {formatEUR(summary.totalSettled)} repaid
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
                               </div>
                             </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+
+                            <div className="text-right shrink-0 overflow-hidden">
+                              <AnimatePresence mode="popLayout" initial={false}>
+                                <motion.div
+                                  key={summary.totalOwed.toFixed(2)}
+                                  initial={{ opacity: 0, y: 5, scale: 0.96 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  exit={{ opacity: 0, y: -5, scale: 0.96 }}
+                                  transition={{ type: 'spring', stiffness: 440, damping: 30 }}
+                                  className={`text-base font-mono font-bold tracking-tight tabular-nums ${
+                                    hasOpen ? 'text-amber-700 dark:text-amber-400' : 'text-zinc-400 dark:text-zinc-500'
+                                  }`}
+                                >
+                                  {formatEUR(summary.totalOwed)}
+                                </motion.div>
+                              </AnimatePresence>
+                            </div>
+                          </div>
+
+                          {/* Compact Action Row */}
+                          <div className="mt-2.5 pt-2 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-1.5">
+                            {hasOpen ? (
+                              <motion.button
+                                whileTap={{ scale: 0.95 }}
+                                transition={{ type: 'spring', stiffness: 500, damping: 25 }}
+                                type="button"
+                                onClick={() => handleOpenRepayment(summary)}
+                                className="px-2.5 py-1 bg-zinc-950 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-950 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
+                              >
+                                <Check className="w-3 h-3 stroke-[2.5]" />
+                                <span>Received</span>
+                              </motion.button>
+                            ) : (
+                              <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500 flex items-center gap-1 px-0.5">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Settled</span>
+                              </span>
+                            )}
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => togglePersonExpand(summary.person.id)}
+                                className="py-1 px-2 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 active:scale-95 border border-zinc-200/80 dark:border-zinc-700 rounded-lg text-[11px] font-medium text-zinc-600 dark:text-zinc-300 transition-colors flex items-center gap-1 cursor-pointer"
+                                title={isExpanded ? 'Hide items' : 'View open and past items'}
+                              >
+                                <span className="tabular-nums">{totalItemsCount} {totalItemsCount === 1 ? 'item' : 'items'}</span>
+                                <ChevronDown
+                                  className={`w-3 h-3 text-zinc-400 transition-transform duration-200 ${
+                                    isExpanded ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditPerson(summary.person)}
+                                className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors active:scale-90 cursor-pointer"
+                                title="Edit person"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Expanded items list */}
+                          <AnimatePresence initial={false}>
+                            {isExpanded && (
+                              <motion.div
+                                key={`person-items-${summary.person.id}`}
+                                initial={{ opacity: 0, height: 0 }}
+                                animate={{ opacity: 1, height: 'auto' }}
+                                exit={{ opacity: 0, height: 0 }}
+                                transition={ACCORDION_TRANSITION}
+                                className="overflow-hidden"
+                              >
+                                <div className="mt-2.5 pt-2.5 border-t border-zinc-100 dark:border-zinc-800 space-y-2">
+                                  <div className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
+                                    Open Owed ({summary.openCount})
+                                  </div>
+                                  {summary.openTransactions.length === 0 ? (
+                                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500 italic py-0.5">No open items.</div>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      {summary.openTransactions.map(t => {
+                                        const cat = findCategory(t.categoryId);
+                                        return (
+                                          <div
+                                            key={t.id}
+                                            className="px-2 py-1.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-800/40 flex items-center justify-between text-[11px] gap-2"
+                                          >
+                                            <div className="min-w-0 truncate">
+                                              <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                                                {t.note || cat?.name || 'Expense'}
+                                              </div>
+                                              <div className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-1">
+                                                <span>{t.date}</span>
+                                                {cat && <span>· {cat.name}</span>}
+                                              </div>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                              <div className="font-mono font-bold text-amber-800 dark:text-amber-400 tabular-nums">
+                                                {formatEUR(t.owedAmount !== undefined ? t.owedAmount : t.amount)}
+                                              </div>
+                                              {t.originalCurrency && t.originalCurrency !== (t.mainCurrency || mainCurrency) && (
+                                                <div className="font-mono text-[10px] text-amber-700/80 dark:text-amber-400/80 tabular-nums">
+                                                  {formatCurrency(t.originalOwedAmount ?? t.owedAmount ?? t.amount, t.originalCurrency)}
+                                                </div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+
+                                  {summary.settledTransactions.length > 0 && (
+                                    <div className="pt-1">
+                                      <div className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1">
+                                        Recently Settled ({summary.settledTransactions.length})
+                                      </div>
+                                      <div className="space-y-1">
+                                        {summary.settledTransactions.slice(0, 3).map(t => (
+                                          <div
+                                            key={t.id}
+                                            className="px-2 py-1 rounded-lg bg-zinc-50 dark:bg-zinc-800/60 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 gap-2"
+                                          >
+                                            <span className="truncate">{t.note || 'Expense'}</span>
+                                            <span className="font-mono text-zinc-600 dark:text-zinc-300 font-semibold shrink-0 tabular-nums">
+                                              {formatEUR(t.owedAmount || t.amount)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* ========================================================================= */}
@@ -578,20 +575,31 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
             const Icon = getIcon(account.icon, CreditCard);
 
             return (
-              <div
+              <motion.div
                 key={account.id}
-                className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 p-4 sm:p-5 shadow-xs hover:border-zinc-300 dark:hover:border-zinc-700 transition-all flex flex-col justify-between"
+                whileHover={{ y: -2, scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                transition={{ type: 'spring', stiffness: 400, damping: 26 }}
+                className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 p-4 sm:p-5 shadow-xs hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors flex flex-col justify-between cursor-default"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3 mb-2">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-800 dark:text-zinc-200 shrink-0">
-                        <Icon className="w-5 h-5" />
+                      <div className="w-10 h-10 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                        <Icon className="w-5 h-5" style={{ color: resolveAccountColor(account, resolvedTheme === 'dark') }} />
                       </div>
-                      <div className="truncate">
-                        <h3 className="text-sm font-bold text-zinc-950 dark:text-white truncate leading-tight">
-                          {account.name}
-                        </h3>
+                      <div className="truncate min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3 className="text-sm font-bold text-zinc-950 dark:text-white truncate leading-tight">
+                            {account.name}
+                          </h3>
+                          {account.isDefault && (
+                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500 text-white flex items-center gap-0.5 shrink-0 shadow-2xs">
+                              <Pin className="w-2.5 h-2.5 rotate-45" />
+                              <span>Quick Log Default</span>
+                            </span>
+                          )}
+                        </div>
                         <div className="text-xs text-zinc-500 dark:text-zinc-400 capitalize mt-0.5">
                           {account.type} {account.institution ? `· ${account.institution}` : ''}
                         </div>
@@ -599,18 +607,30 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {!account.isDefault && (
+                        <button
+                          type="button"
+                          onClick={() => setDefaultAccount(account.id)}
+                          className="p-1.5 text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg transition-all active:scale-90 cursor-pointer"
+                          title="Pin as default account for Quick Log"
+                        >
+                          <Pin className="w-3.5 h-3.5 rotate-45" />
+                        </button>
+                      )}
                       <button
+                        type="button"
                         onClick={() => handleOpenEditAccount(account)}
-                        className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
+                        className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-all active:scale-90 cursor-pointer"
                         title="Edit account"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
                       {activeAccounts.length > 1 && (
                         <button
-                          onClick={() => setAccountToDelete(account)}
-                          className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
-                          title="Delete account"
+                          type="button"
+                          onClick={() => handleOpenEditAccount(account)}
+                          className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-all active:scale-90 cursor-pointer"
+                          title="Delete or edit account"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -624,12 +644,21 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                       <span className="text-[10px] text-zinc-400 dark:text-zinc-500 uppercase tracking-wider block">
                         Current Balance
                       </span>
-                      <div
-                        className={`text-2xl font-mono font-bold tracking-tight tabular-nums ${
-                          currentBal < 0 ? 'text-red-600 dark:text-red-400' : 'text-zinc-950 dark:text-white'
-                        }`}
-                      >
-                        {formatEUR(currentBal)}
+                      <div className="overflow-hidden">
+                        <AnimatePresence mode="popLayout" initial={false}>
+                          <motion.div
+                            key={currentBal.toFixed(2)}
+                            initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                            transition={{ type: 'spring', stiffness: 440, damping: 30 }}
+                            className={`text-2xl font-mono font-bold tracking-tight tabular-nums ${
+                              currentBal < 0 ? 'text-red-600 dark:text-red-400' : 'text-zinc-950 dark:text-white'
+                            }`}
+                          >
+                            {formatEUR(currentBal)}
+                          </motion.div>
+                        </AnimatePresence>
                       </div>
                     </div>
                     <div className="text-right">
@@ -655,21 +684,23 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                 {/* Account Action Buttons */}
                 <div className="mt-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-2">
                   <button
+                    type="button"
                     onClick={() => onOpenTransfer(account.id, undefined)}
-                    className="flex-1 py-1.5 px-3 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors flex items-center justify-center gap-1.5"
+                    className="flex-1 py-1.5 px-3 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 active:scale-[0.97] border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <ArrowUpRight className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
                     <span>Transfer Out</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => onOpenTransfer(undefined, account.id)}
-                    className="flex-1 py-1.5 px-3 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors flex items-center justify-center gap-1.5"
+                    className="flex-1 py-1.5 px-3 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 active:scale-[0.97] border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <ArrowDownLeft className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
                     <span>Receive In</span>
                   </button>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>
@@ -683,8 +714,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">History of money moved between your accounts</p>
           </div>
           <button
+            type="button"
             onClick={() => onOpenTransfer()}
-            className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 flex items-center gap-1"
+            className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
           >
             <ArrowRightLeft className="w-3.5 h-3.5" />
             <span>New Transfer</span>
@@ -698,9 +730,10 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
         ) : (
           <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
             {transferTransactions.map(tx => {
-              const fromAcc = accounts.find(a => a.id === tx.accountId)?.name || tx.accountId;
-              const toAcc =
-                accounts.find(a => a.id === tx.toAccountId)?.name || tx.toAccountId || 'Account';
+              const fromAccountObj = accounts.find(a => a.id === tx.accountId);
+              const toAccountObj = accounts.find(a => a.id === tx.toAccountId);
+              const FromAccIcon = fromAccountObj ? getIcon(fromAccountObj.icon) : CreditCard;
+              const ToAccIcon = toAccountObj ? getIcon(toAccountObj.icon) : CreditCard;
               return (
                 <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -709,9 +742,15 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                     </div>
                     <div className="truncate">
                       <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate flex items-center gap-1.5">
-                        <span>{fromAcc}</span>
+                        <span className="inline-flex items-center gap-1">
+                          <FromAccIcon className="w-3 h-3 text-zinc-400 shrink-0" style={fromAccountObj?.color ? { color: fromAccountObj.color } : undefined} />
+                          <span>{fromAccountObj?.name || 'Deleted Account'}</span>
+                        </span>
                         <span className="text-zinc-400 dark:text-zinc-500">→</span>
-                        <span>{toAcc}</span>
+                        <span className="inline-flex items-center gap-1">
+                          <ToAccIcon className="w-3 h-3 text-zinc-400 shrink-0" style={toAccountObj?.color ? { color: toAccountObj.color } : undefined} />
+                          <span>{toAccountObj?.name || 'Deleted Account'}</span>
+                        </span>
                       </div>
                       <div className="text-zinc-400 dark:text-zinc-500 text-[11px] mt-0.5 truncate">
                         {tx.date} {tx.note ? `· ${tx.note}` : ''}
@@ -719,8 +758,15 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                     </div>
                   </div>
 
-                  <div className="font-mono font-bold text-sm text-indigo-600 dark:text-indigo-400 tabular-nums shrink-0">
-                    {formatEUR(tx.amount)}
+                  <div className="text-right shrink-0">
+                    <div className="font-mono font-bold text-sm text-indigo-600 dark:text-indigo-400 tabular-nums">
+                      {formatEUR(tx.amount)}
+                    </div>
+                    {tx.receivedAmount !== undefined && Math.abs(tx.receivedAmount - tx.amount) > 0.005 && (
+                      <div className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                        Recv: {formatEUR(tx.receivedAmount)}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -732,59 +778,80 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
       {/* ========================================================================= */}
       {/* REPAYMENT SETTLEMENT MODAL (One-by-one checkbox selection & variances) */}
       {/* ========================================================================= */}
-      {repaymentPerson && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-lg w-full p-5 sm:p-6 relative max-h-[90vh] flex flex-col transition-colors">
-            {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <span className="text-2xl">{repaymentPerson.person.emoji}</span>
-                <div>
-                  <h3 className="text-base font-bold text-zinc-950 dark:text-white leading-tight">
-                    Record Repayment from {repaymentPerson.person.name}
-                  </h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Select which expenses are being settled and reconcile
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setRepaymentPerson(null)}
-                className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={handleConfirmRepayment}
-              className="space-y-4 text-xs overflow-y-auto py-3 pr-1"
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+          {repaymentPerson && (
+            <motion.div
+              key="repayment-modal-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={BACKDROP_TRANSITION}
+              onClick={e => {
+                if (e.target === e.currentTarget) setRepaymentPerson(null);
+              }}
+              className="fixed inset-0 z-[90] bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 cursor-pointer"
             >
-              {/* Step 1: Select Open Transactions */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="font-bold text-zinc-800 dark:text-zinc-200 text-xs">
-                    1. Select expenses being settled ({selectedTxIds.length} of{' '}
-                    {repaymentPerson.openTransactions.length})
-                  </label>
-                  <div className="flex items-center gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => handleSelectAllTxs(true)}
-                      className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold"
-                    >
-                      Select All
-                    </button>
-                    <span className="text-zinc-300 dark:text-zinc-700">|</span>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectAllTxs(false)}
-                      className="text-zinc-500 dark:text-zinc-400 hover:underline"
-                    >
-                      Clear
-                    </button>
+              <motion.div
+                key="repayment-modal-card"
+                initial={{ opacity: 0, scale: 0.95, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                transition={SPRING_MODAL}
+                onClick={e => e.stopPropagation()}
+                className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-lg w-full p-5 sm:p-6 relative max-h-[90vh] flex flex-col transition-colors cursor-default"
+              >
+                {/* Header */}
+                <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800 shrink-0">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-2xl">{repaymentPerson.person.emoji}</span>
+                    <div>
+                      <h3 className="text-base font-bold text-zinc-950 dark:text-white leading-tight">
+                        Record Repayment from {repaymentPerson.person.name}
+                      </h3>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Select which expenses are being settled and reconcile
+                      </p>
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setRepaymentPerson(null)}
+                    className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
+
+                <form
+                  onSubmit={handleConfirmRepayment}
+                  className="space-y-4 text-xs overflow-y-auto py-3 pr-1"
+                >
+                  {/* Step 1: Select Open Transactions */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="font-bold text-zinc-800 dark:text-zinc-200 text-xs">
+                        1. Select expenses being settled ({selectedTxIds.length} of{' '}
+                        {repaymentPerson.openTransactions.length})
+                      </label>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectAllTxs(true)}
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold cursor-pointer"
+                        >
+                          Select All
+                        </button>
+                        <span className="text-zinc-300 dark:text-zinc-700">|</span>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectAllTxs(false)}
+                          className="text-zinc-500 dark:text-zinc-400 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
 
                 <div className="max-h-48 overflow-y-auto space-y-1.5 p-1 bg-zinc-50 dark:bg-zinc-800 rounded-2xl border border-zinc-200/80 dark:border-zinc-700">
                   {repaymentPerson.openTransactions.map(t => {
@@ -820,8 +887,15 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                           </div>
                         </div>
 
-                        <div className="font-mono font-bold text-xs text-amber-900 dark:text-amber-300 shrink-0">
-                          {formatEUR(owed)}
+                        <div className="text-right shrink-0">
+                          <div className="font-mono font-bold text-xs text-amber-900 dark:text-amber-300">
+                            {formatEUR(owed)}
+                          </div>
+                          {t.originalCurrency && t.originalCurrency !== (t.mainCurrency || mainCurrency) && (
+                            <div className="font-mono text-[10px] text-amber-700/80 dark:text-amber-400/80">
+                              {formatCurrency(t.originalOwedAmount ?? owed, t.originalCurrency)}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -840,26 +914,26 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
               {/* Step 2: Actual Amount Received & Difference reconciliation */}
               <div className="p-3.5 bg-zinc-50 dark:bg-zinc-800 rounded-2xl border border-zinc-200 dark:border-zinc-700 space-y-2.5">
                 <label className="block font-bold text-zinc-800 dark:text-zinc-200 text-xs">
-                  2. Actual amount received (€)
+                  2. Actual amount received ({mainCurrencySymbol})
                 </label>
                 <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 dark:text-zinc-500 font-mono text-sm">
-                      €
+                  <div className="flex-1 flex items-center bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 focus-within:border-zinc-950 dark:focus-within:border-zinc-400 rounded-xl px-3">
+                    <span className="text-zinc-400 dark:text-zinc-500 font-mono text-sm mr-2 shrink-0 select-none">
+                      {mainCurrencySymbol}
                     </span>
                     <input
-                      type="number"
-                      step="0.01"
+                      type="text"
+                      inputMode="decimal"
                       required
                       value={actualReceivedInput}
-                      onChange={e => setActualReceivedInput(e.target.value)}
-                      placeholder="0.00"
-                      className="w-full pl-8 pr-3 py-2 bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-xl font-mono text-sm font-bold text-zinc-950 dark:text-white focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
+                      onChange={e => setActualReceivedInput(normalizeDecimalInput(e.target.value))}
+                      placeholder="0,00"
+                      className="w-full py-2 bg-transparent font-mono text-sm font-bold text-zinc-950 dark:text-white focus:outline-none"
                     />
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActualReceivedInput(selectedExpectedSubtotal.toFixed(2))}
+                    onClick={() => setActualReceivedInput(numberToInputString(selectedExpectedSubtotal))}
                     className="px-2.5 py-2 text-xs font-semibold bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-800 dark:text-zinc-200 rounded-xl transition-colors"
                   >
                     Reset to Exact
@@ -869,7 +943,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                 {/* Variance feedback banner */}
                 {repaymentDifference > 0 && (
                   <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl text-emerald-900 dark:text-emerald-300 flex items-start gap-2">
-                    <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                     <div className="text-[11px] leading-tight">
                       <span className="font-bold">
                         +{formatEUR(repaymentDifference)} Round-up extra!
@@ -877,8 +951,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                       <p className="mt-0.5 text-emerald-700 dark:text-emerald-400">
                         {formatEUR(selectedExpectedSubtotal)} will settle the debt, and the extra{' '}
                         {formatEUR(repaymentDifference)} will be recorded as Income tagged{' '}
-                        <code className="bg-emerald-100 dark:bg-emerald-900/60 px-1 rounded font-mono font-semibold">
-                          [Repayment Extra]
+                        <code className="bg-emerald-100 dark:bg-emerald-900/60 px-1.5 py-0.5 rounded-md font-mono font-semibold">
+                          Repayment Extra
                         </code>
                         .
                       </p>
@@ -896,8 +970,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                       <p className="mt-0.5 text-amber-800 dark:text-amber-400">
                         The expenses will be marked settled. The {formatEUR(Math.abs(repaymentDifference))}{' '}
                         difference becomes a personal expense tagged{' '}
-                        <code className="bg-amber-100 dark:bg-amber-900/60 px-1 rounded font-mono font-semibold">
-                          [Unrecovered Discount]
+                        <code className="bg-amber-100 dark:bg-amber-900/60 px-1.5 py-0.5 rounded-md font-mono font-semibold">
+                          Unrecovered Discount
                         </code>{' '}
                         under the original category.
                       </p>
@@ -916,20 +990,33 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
               {/* Step 3: Deposit account & Date */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                    Deposit to Account
+                  <label className="font-semibold text-zinc-700 dark:text-zinc-300 mb-1 flex items-center gap-1.5">
+                    {(() => {
+                      const depAcc = accounts.find(a => a.id === (repaymentAccountId || accounts[0]?.id));
+                      const DepIcon = depAcc ? getIcon(depAcc.icon) : CreditCard;
+                      return <DepIcon className="w-3.5 h-3.5 text-zinc-500" style={depAcc?.color ? { color: depAcc.color } : undefined} />;
+                    })()}
+                    <span>Deposit to Account</span>
                   </label>
-                  <select
-                    value={repaymentAccountId || accounts[0]?.id}
-                    onChange={e => setRepaymentAccountId(e.target.value)}
-                    className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-950 dark:text-zinc-100 focus:outline-none"
-                  >
-                    {activeAccounts.map(a => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({formatEUR(calculatedBalances[a.id] || 0)})
-                      </option>
-                    ))}
-                  </select>
+                  <CustomSelect
+                    value={repaymentAccountId || accounts[0]?.id || ''}
+                    onChange={setRepaymentAccountId}
+                    ariaLabel="Deposit to Account"
+                    options={activeAccounts.map(a => {
+                      const AccIcon = getIcon(a.icon);
+                      return {
+                        value: a.id,
+                        label: a.name,
+                        subtitle: formatEUR(calculatedBalances[a.id] || 0),
+                        icon: (
+                          <AccIcon
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: resolveAccountColor(a, resolvedTheme === 'dark') }}
+                          />
+                        ),
+                      };
+                    })}
+                  />
                 </div>
 
                 <div>
@@ -961,246 +1048,49 @@ export const AccountsView: React.FC<AccountsViewProps> = ({ onOpenTransfer }) =>
                 <button
                   type="button"
                   onClick={() => setRepaymentPerson(null)}
-                  className="flex-1 py-2.5 px-3 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-700 dark:text-zinc-300 font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors"
+                  className="flex-1 py-2.5 px-3 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-700 dark:text-zinc-300 font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all active:scale-[0.98] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={selectedTxIds.length === 0 || actualReceivedNum <= 0}
-                  className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600 disabled:opacity-50 text-white font-bold rounded-xl shadow-xs transition-colors flex items-center justify-center gap-1.5"
+                  className="flex-1 py-2.5 px-3 bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-zinc-950 font-bold rounded-xl shadow-xs transition-all active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Confirm ({formatEUR(actualReceivedNum)})</span>
+                  <span className="tabular-nums">Confirm ({formatEUR(actualReceivedNum)})</span>
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body
       )}
 
-      {/* ========================================================================= */}
-      {/* ADD / EDIT PERSON MODAL */}
-      {/* ========================================================================= */}
-      {isPersonModalOpen && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-sm w-full p-6 relative transition-colors">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800 mb-4">
-              <h3 className="text-sm font-bold text-zinc-950 dark:text-white">
-                {editingPerson ? 'Edit Person' : 'Add Person'}
-              </h3>
-              <button
-                onClick={() => setIsPersonModalOpen(false)}
-                className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* Unified Add / Edit Account Modal */}
+      <AccountEditModal
+        isOpen={isAccountModalOpen}
+        onClose={() => {
+          setIsAccountModalOpen(false);
+          setEditingAccount(null);
+        }}
+        account={editingAccount}
+      />
 
-            <form onSubmit={handleSavePerson} className="space-y-4 text-xs">
-              <div>
-                <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">Name</label>
-                <input
-                  type="text"
-                  required
-                  value={personName}
-                  onChange={e => setPersonName(e.target.value)}
-                  placeholder="e.g. Parents, Marco, Roommate, Alex"
-                  className="w-full px-3 py-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
-                />
-              </div>
+      {/* Unified Add / Edit Person Modal */}
+      <PersonEditModal
+        isOpen={isPersonModalOpen}
+        onClose={() => {
+          setIsPersonModalOpen(false);
+          setEditingPerson(null);
+        }}
+        person={editingPerson}
+      />
 
-              <div>
-                <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">Avatar Emoji</label>
-                <div className="flex flex-wrap gap-2 p-2 bg-zinc-50 dark:bg-zinc-800 rounded-2xl border border-zinc-200 dark:border-zinc-700">
-                  {POPULAR_EMOJIS.map(em => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => setPersonEmoji(em)}
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center text-lg transition-all ${
-                        personEmoji === em
-                          ? 'bg-amber-100 dark:bg-amber-950/60 border-2 border-amber-500 scale-110 shadow-xs'
-                          : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700'
-                      }`}
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {personDeleteError && (
-                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-850 text-red-700 dark:text-red-300 rounded-xl text-[11px]">
-                  {personDeleteError}
-                </div>
-              )}
-
-              <div className="pt-2 flex gap-2">
-                {editingPerson && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeletePerson(editingPerson.id)}
-                    className="py-2.5 px-3 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-semibold rounded-xl"
-                    title="Delete person (only if 0 transactions)"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setIsPersonModalOpen(false)}
-                  className="flex-1 py-2.5 px-3 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-700 dark:text-zinc-300 font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 px-3 bg-zinc-950 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-950 font-semibold rounded-xl shadow-xs transition-colors"
-                >
-                  {editingPerson ? 'Save Changes' : 'Create Person'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* ADD / EDIT ACCOUNT MODAL */}
-      {/* ========================================================================= */}
-      {isAddAccountModalOpen && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-md w-full p-6 relative transition-colors">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800 mb-4">
-              <h3 className="text-sm font-bold text-zinc-950 dark:text-white">
-                {editingAccount ? 'Edit Account' : 'Add Account'}
-              </h3>
-              <button
-                onClick={() => setIsAddAccountModalOpen(false)}
-                className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveAccount} className="space-y-4 text-xs">
-              <div>
-                <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">Account Name</label>
-                <input
-                  type="text"
-                  required
-                  value={formName}
-                  onChange={e => setFormName(e.target.value)}
-                  placeholder="e.g. N26, Revolut, ING, Bargeld"
-                  className="w-full px-3 py-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">Account Type</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['checking', 'savings', 'credit', 'cash', 'investment'] as AccountType[]).map(
-                    t => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => setFormType(t)}
-                        className={`p-2 rounded-xl border text-center capitalize transition-colors ${
-                          formType === t
-                            ? 'border-zinc-950 dark:border-zinc-100 bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 font-medium'
-                            : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700'
-                        }`}
-                      >
-                        {t}
-                      </button>
-                    )
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                    Initial Balance (€)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={formBalance}
-                    onChange={e => setFormBalance(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-3 py-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-mono text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                    Bank / Institution
-                  </label>
-                  <input
-                    type="text"
-                    value={formInstitution}
-                    onChange={e => setFormInstitution(e.target.value)}
-                    placeholder="e.g. N26, Sparkasse"
-                    className="w-full px-3 py-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAddAccountModalOpen(false)}
-                  className="flex-1 py-2.5 px-3 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-700 dark:text-zinc-300 font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 px-3 bg-zinc-950 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-950 font-semibold rounded-xl shadow-xs transition-colors"
-                >
-                  {editingAccount ? 'Save Changes' : 'Create Account'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Account Deletion Confirmation Modal */}
-      {accountToDelete && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-2xl max-w-sm w-full p-5 space-y-3.5">
-            <div className="flex items-center gap-2 text-rose-600">
-              <Trash2 className="w-5 h-5" />
-              <h3 className="font-bold text-sm text-zinc-950 dark:text-white">Delete {accountToDelete.name}?</h3>
-            </div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-              Are you sure you want to remove this account? Existing movements associated with this account will remain in your history.
-            </p>
-            <div className="flex gap-2 pt-1 text-xs">
-              <button
-                onClick={() => setAccountToDelete(null)}
-                className="flex-1 py-2 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-700 dark:text-zinc-300 font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  deleteAccount(accountToDelete.id);
-                  setAccountToDelete(null);
-                }}
-                className="flex-1 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-xs"
-              >
-                Delete Account
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Group Manage Modal */}
-      <GroupManageModal
+      {/* Tag Manage Modal */}
+      <TagManageModal
         isOpen={isGroupModalOpen}
         onClose={() => setIsGroupModalOpen(false)}
       />

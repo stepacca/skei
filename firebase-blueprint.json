@@ -10,10 +10,12 @@
         "displayName": { "type": "string", "description": "User display name" },
         "photoURL": { "type": "string", "description": "User avatar URL" },
         "currency": { "type": "string", "description": "Default currency code" },
+        "recentCurrencies": { "type": "array", "description": "Recently used currency codes" },
         "lastSyncedAt": { "type": "string", "description": "ISO timestamp of last cloud sync" },
         "createdAt": { "type": "string", "description": "Account creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" },
-        "seedV2Applied": { "type": "boolean", "description": "Database seeding state" }
+        "seedV2Applied": { "type": "boolean", "description": "Database seeding state" },
+        "onboardingCompleted": { "type": "boolean", "description": "Whether the user has completed or skipped the welcome tour" }
       },
       "required": ["uid"]
     },
@@ -31,6 +33,10 @@
         "icon": { "type": "string", "description": "Icon identifier" },
         "institution": { "type": "string", "maxLength": 100, "description": "Bank or institution name" },
         "isArchived": { "type": "boolean", "description": "Archive state" },
+        "isDefault": { "type": "boolean", "description": "Pinned default account for Quick Log" },
+        "order": { "type": "number", "description": "Sort order index" },
+        "lastReconciledAt": { "type": "string", "maxLength": 100, "description": "ISO timestamp of last balance check" },
+        "lastReconciledBalance": { "type": "number", "description": "Verified real-world balance at last check" },
         "createdAt": { "type": "string", "description": "Creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
@@ -47,6 +53,7 @@
         "kind": { "type": "string", "enum": ["expense", "income"] },
         "description": { "type": "string", "maxLength": 255 },
         "categories": { "type": "array", "description": "Array of category items" },
+        "order": { "type": "number", "description": "Sort order index" },
         "createdAt": { "type": "string", "description": "Creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
@@ -78,6 +85,7 @@
         "id": { "type": "string", "description": "Person identifier" },
         "name": { "type": "string", "maxLength": 100, "description": "Person name" },
         "emoji": { "type": "string", "maxLength": 10, "description": "Display emoji" },
+        "order": { "type": "number", "description": "Sort order index" },
         "createdAt": { "type": "string", "description": "Creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
@@ -94,17 +102,77 @@
         "accountId": { "type": "string", "description": "Account ID" },
         "toAccountId": { "type": "string", "description": "Destination account ID for transfers" },
         "categoryId": { "type": "string", "description": "Category ID" },
+        "subcategoryId": { "type": "string", "description": "Optional subcategory ID" },
         "groupId": { "type": "string", "description": "Category group ID" },
         "occasionGroupId": { "type": "string", "description": "Trip or occasion group ID" },
         "owedByPersonId": { "type": "string", "description": "Debtor person ID" },
-        "owedAmount": { "type": "number", "description": "Amount owed by person" },
+        "owedAmount": { "type": "number", "description": "Amount owed by person in main currency" },
+        "originalOwedAmount": { "type": "number", "description": "Amount owed by person in original currency" },
+        "originalAmount": { "type": "number", "description": "Amount entered in original currency" },
+        "originalCurrency": { "type": "string", "description": "Original ISO currency code" },
+        "mainCurrency": { "type": "string", "description": "Snapshot of global main currency when saved" },
+        "exchangeRate": { "type": "number", "description": "Locked exchange rate from originalCurrency to mainCurrency" },
+        "rateSource": { "type": "string", "enum": ["auto", "manual", "fallback", "pending"] },
+        "isRateUnconfirmed": { "type": "boolean", "description": "Whether the exchange rate is a fallback/pending estimate" },
+        "receivedAmount": { "type": "number", "description": "Exact received amount in main currency for transfers" },
+        "conversionDifference": { "type": "number", "description": "Conversion fee/difference between sent and received transfer amounts" },
         "isSettled": { "type": "boolean", "description": "Settled status for owed debt" },
+        "settledAt": { "type": "string", "description": "ISO settlement date" },
+        "settledRepaymentId": { "type": "string", "description": "Associated repayment ID" },
+        "varianceTag": { "type": "string", "maxLength": 50, "description": "Variance classification tag" },
+        "tags": { "type": "array", "description": "Classification tags" },
+        "location": {
+          "type": "object",
+          "description": "Geographical location and place metadata",
+          "properties": {
+            "name": { "type": "string", "maxLength": 255 },
+            "address": { "type": "string" },
+            "lat": { "type": "number" },
+            "lng": { "type": "number" },
+            "placeId": { "type": "string" }
+          },
+          "required": ["name", "lat", "lng"]
+        },
         "note": { "type": "string", "maxLength": 255, "description": "Optional merchant or note" },
+        "isNoteCustom": { "type": "boolean", "description": "Whether the transaction title was manually modified by the user" },
+        "notes": { "type": "string", "maxLength": 2000, "description": "Dedicated multiline memo notes" },
         "date": { "type": "string", "description": "Transaction date YYYY-MM-DD" },
+        "recurringRuleId": { "type": "string", "description": "Associated RecurringMovement rule ID" },
         "createdAt": { "type": "string", "description": "ISO timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
       "required": ["id", "type", "amount", "accountId", "date"]
+    },
+    "RecurringMovement": {
+      "title": "RecurringMovement",
+      "description": "Rule for automated recurring expense, income, or transfer",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Recurring rule identifier" },
+        "type": { "type": "string", "enum": ["expense", "income", "transfer"] },
+        "amount": { "type": "number", "description": "Scheduled amount in EUR" },
+        "accountId": { "type": "string", "description": "Source account ID" },
+        "toAccountId": { "type": "string", "description": "Destination account ID for transfers" },
+        "categoryId": { "type": "string", "description": "Category ID" },
+        "subcategoryId": { "type": "string", "description": "Subcategory ID" },
+        "groupId": { "type": "string", "description": "Category group ID" },
+        "occasionGroupId": { "type": "string", "description": "Occasion group ID" },
+        "note": { "type": "string", "maxLength": 255, "description": "Label or merchant note" },
+        "notes": { "type": "string", "maxLength": 2000, "description": "Multiline description memo" },
+        "tags": { "type": "array", "description": "Tags" },
+        "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "yearly", "custom"] },
+        "interval": { "type": "number", "description": "Interval multiplier e.g. every 2 weeks" },
+        "dayOfMonth": { "type": "number", "description": "Day of month (1-31)" },
+        "dayOfWeek": { "type": "number", "description": "Day of week (0-6)" },
+        "startDate": { "type": "string", "description": "Start date YYYY-MM-DD" },
+        "endDate": { "type": "string", "description": "Optional end date YYYY-MM-DD" },
+        "lastGeneratedDate": { "type": "string", "description": "Last generated date YYYY-MM-DD" },
+        "nextDueDate": { "type": "string", "description": "Next scheduled due date YYYY-MM-DD" },
+        "isActive": { "type": "boolean", "description": "Whether automation is active" },
+        "createdAt": { "type": "string", "description": "ISO timestamp" },
+        "updatedAt": { "type": "string", "description": "Last updated timestamp" }
+      },
+      "required": ["id", "type", "amount", "accountId", "frequency", "startDate", "nextDueDate", "isActive"]
     }
   },
   "firestore": {
@@ -124,6 +192,10 @@
       "schema": "GroupOccasion",
       "description": "User trip and occasion groups"
     },
+    "/users/{userId}/tags/{tagId}": {
+      "schema": "GroupOccasion",
+      "description": "User tags and occasion labels"
+    },
     "/users/{userId}/people/{personId}": {
       "schema": "Person",
       "description": "User shared expense contacts"
@@ -131,6 +203,10 @@
     "/users/{userId}/transactions/{transactionId}": {
       "schema": "Transaction",
       "description": "User financial movements"
+    },
+    "/users/{userId}/recurringMovements/{recurringId}": {
+      "schema": "RecurringMovement",
+      "description": "User automated recurring movements"
     }
   }
 }

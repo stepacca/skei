@@ -13,6 +13,7 @@ export const CategoryPlanningView: React.FC = () => {
     categoryGroups,
     categoryGroupStats,
     monthStats,
+    mainCurrency,
     formatEUR,
     updateCategoryGroupTarget,
     addCategoryItem,
@@ -60,7 +61,7 @@ export const CategoryPlanningView: React.FC = () => {
             Category Targets & Velocity
           </h2>
           <p className="text-xs text-zinc-500 mt-1 max-w-lg">
-            Plan your spending shares across macro areas and observe your daily velocity in Euros.
+            Plan your spending shares across macro areas and observe your daily velocity in {mainCurrency}.
           </p>
         </div>
 
@@ -122,7 +123,7 @@ export const CategoryPlanningView: React.FC = () => {
                 key={stat.group.id}
                 className={`${color} h-full transition-all`}
                 style={{ width: `${stat.actualPercent}%` }}
-                title={`${stat.group.name}: ${stat.actualPercent.toFixed(1)}% (${formatEUR(stat.actualAmount)})`}
+                title={`${stat.group.name}: ${stat.actualPercent.toFixed(1).replace('.', ',')}% (${formatEUR(stat.actualAmount)})`}
               />
             );
           })}

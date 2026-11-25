@@ -1,6 +1,7 @@
-import { Account, CategoryGroup, Transaction, Person, GroupOccasion } from '../types';
+import { Account, CategoryGroup, Transaction, Person, TagItem, GroupOccasion, RecurringMovement } from '../types';
 
-export const INITIAL_GROUPS: GroupOccasion[] = [];
+export const INITIAL_TAGS: TagItem[] = [];
+export const INITIAL_GROUPS: GroupOccasion[] = INITIAL_TAGS;
 
 export const INITIAL_PEOPLE: Person[] = [];
 
@@ -11,9 +12,11 @@ export const INITIAL_ACCOUNTS: Account[] = [
     type: 'checking',
     initialBalance: 0,
     currency: 'EUR',
-    color: '#09090b',
+    color: '#2563eb',
     icon: 'Landmark',
     institution: 'Bank Account',
+    isDefault: true,
+    order: 0,
   },
   {
     id: 'acc-cash',
@@ -40,7 +43,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-essentials',
         name: 'Sort Later',
         icon: 'Clock',
-        color: '#f59e0b',
+        color: '#64748b',
         kind: 'expense',
         isDefaultSortLater: true,
         subcategories: [
@@ -52,7 +55,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-essentials',
         name: 'Food & Dining',
         icon: 'Utensils',
-        color: '#ea580c',
+        color: '#059669',
         kind: 'expense',
         subcategories: [
           { id: 'sub-groceries', name: 'Supermarket & Groceries', icon: 'ShoppingCart' },
@@ -66,7 +69,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-essentials',
         name: 'Housing & Bills',
         icon: 'Home',
-        color: '#09090b',
+        color: '#0284c7',
         kind: 'expense',
         subcategories: [
           { id: 'sub-rent', name: 'Rent / Mortgage', icon: 'Home' },
@@ -96,7 +99,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-essentials',
         name: 'Health & Wellness',
         icon: 'HeartPulse',
-        color: '#dc2626',
+        color: '#e11d48',
         kind: 'expense',
         subcategories: [
           { id: 'sub-pharmacy', name: 'Pharmacy & Meds', icon: 'HeartPulse' },
@@ -119,7 +122,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-lifestyle',
         name: 'Lifestyle & Fun',
         icon: 'Film',
-        color: '#9333ea',
+        color: '#7c3aed',
         kind: 'expense',
         subcategories: [
           { id: 'sub-entertainment', name: 'Entertainment & Cinema', icon: 'Film' },
@@ -133,7 +136,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-lifestyle',
         name: 'Shopping & Tech',
         icon: 'ShoppingBag',
-        color: '#db2777',
+        color: '#d97706',
         kind: 'expense',
         subcategories: [
           { id: 'sub-clothes', name: 'Clothes & Shoes', icon: 'ShoppingBag' },
@@ -169,7 +172,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-income',
         name: 'Salary & Wages',
         icon: 'Landmark',
-        color: '#16a34a',
+        color: '#10b981',
         kind: 'income',
         subcategories: [
           { id: 'sub-primary-salary', name: 'Primary Salary', icon: 'Landmark' },
@@ -195,7 +198,7 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
         groupId: 'grp-income',
         name: 'Investments & Savings',
         icon: 'TrendingUp',
-        color: '#059669',
+        color: '#f59e0b',
         kind: 'income',
         subcategories: [
           { id: 'sub-dividends', name: 'Dividends', icon: 'TrendingUp' },
@@ -222,3 +225,5 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
 ];
 
 export const INITIAL_TRANSACTIONS: Transaction[] = [];
+
+export const INITIAL_RECURRING_MOVEMENTS: RecurringMovement[] = [];

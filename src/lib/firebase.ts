@@ -17,27 +17,50 @@ import {
   getDocFromServer,
   waitForPendingWrites,
 } from 'firebase/firestore';
+import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+// Initialize Analytics if supported in the current environment and measurementId is present
+if (typeof window !== 'undefined' && firebaseConfig.measurementId) {
+  isAnalyticsSupported()
+    .then(supported => {
+      if (supported) {
+        try {
+          getAnalytics(app);
+        } catch {
+          // Non-critical in sandbox/iframe environments
+        }
+      }
+    })
+    .catch(() => {});
+}
+
 // CRITICAL: Robust Firestore instance initialization with fallback and multi-tab cache
-const databaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId || '(default)';
+const rawDbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+const isDefaultDb = !rawDbId || rawDbId === '(default)';
 
 let firestoreDb: ReturnType<typeof initializeFirestore>;
 try {
-  firestoreDb = initializeFirestore(
-    app,
-    {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-    },
-    databaseId
-  );
+  firestoreDb = isDefaultDb
+    ? initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      })
+    : initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        rawDbId
+      );
 } catch {
   // If already initialized in module lifecycle
-  firestoreDb = getFirestore(app, databaseId);
+  firestoreDb = isDefaultDb ? getFirestore(app) : getFirestore(app, rawDbId);
 }
 
 export const db = firestoreDb;

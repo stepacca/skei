@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useLedger } from '../context/LedgerContext';
 import { useTheme } from '../context/ThemeContext';
-import { ShieldCheck, Smartphone, RefreshCw, Sun, Moon, AlertCircle } from 'lucide-react';
+import { ShieldCheck, Smartphone, RefreshCw, Sun, Moon, AlertCircle, MessageSquare } from 'lucide-react';
 
 export const AuthGate: React.FC = () => {
   const { signInWithGoogle, isAuthReady } = useLedger();
@@ -133,6 +133,12 @@ export const AuthGate: React.FC = () => {
                 <RefreshCw className="w-3.5 h-3.5" />
               </div>
               <span>Zero-lag POS quick entry with instant cloud backup</span>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-zinc-600 dark:text-zinc-300">
+              <div className="w-6 h-6 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 flex items-center justify-center shrink-0">
+                <MessageSquare className="w-3.5 h-3.5" />
+              </div>
+              <span>AI Assistant with receipt OCR, chat, and live voice</span>
             </div>
           </div>
         </div>
