@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { motion } from 'motion/react';
 import { Calculator, Receipt, Wallet, BarChart3 } from 'lucide-react';
 import { useDeviceInput } from '../hooks/useDeviceInput';
+import { useLedger } from '../context/LedgerContext';
 
 interface BottomTabBarProps {
   activeTab: 'log' | 'movements' | 'accounts' | 'stats';
@@ -11,20 +12,68 @@ interface BottomTabBarProps {
 
 const TABS: {
   id: 'log' | 'movements' | 'accounts' | 'stats';
-  label: string;
   icon: React.ElementType;
 }[] = [
-  { id: 'log', label: 'Log', icon: Calculator },
-  { id: 'movements', label: 'Movements', icon: Receipt },
-  { id: 'accounts', label: 'Accounts', icon: Wallet },
-  { id: 'stats', label: 'Stats', icon: BarChart3 },
+  { id: 'log', icon: Calculator },
+  { id: 'movements', icon: Receipt },
+  { id: 'accounts', icon: Wallet },
+  { id: 'stats', icon: BarChart3 },
 ];
+
+const TAB_LABELS: Record<'en' | 'it', Record<'log' | 'movements' | 'accounts' | 'stats', string>> = {
+  en: { log: 'Log', movements: 'Movements', accounts: 'Accounts', stats: 'Stats' },
+  it: { log: 'Registra', movements: 'Movimenti', accounts: 'Conti', stats: 'Statistiche' },
+};
+
+/**
+ * Synchronous haptic feedback helper for tab changes.
+ * - Primary (Android & Vibration API): navigator.vibrate(6)
+ * - Fallback (iOS Safari / iOS PWAs 17.4+): Dynamically creates and clicks an
+ *   <input type="checkbox" switch> element inside a <label> to trigger WebKit's
+ *   native Taptic Engine switch tick.
+ */
+export function triggerTabHaptic() {
+  // 1. Android & devices with navigator.vibrate support
+  try {
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator && typeof navigator.vibrate === 'function') {
+      const vibrated = navigator.vibrate(6);
+      if (vibrated) return;
+    }
+  } catch {
+    // Vibration API failed or threw permission error; proceed to iOS fallback
+  }
+
+  // 2. iOS 17.4+ Safari & PWA haptic fallback
+  try {
+    if (typeof document !== 'undefined') {
+      const label = document.createElement('label');
+      label.setAttribute('aria-hidden', 'true');
+      label.style.position = 'fixed';
+      label.style.left = '-9999px';
+      label.style.top = '-9999px';
+      label.style.opacity = '0';
+      label.style.pointerEvents = 'none';
+
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('switch', '');
+      label.appendChild(input);
+
+      document.body.appendChild(label);
+      label.click();
+      document.body.removeChild(label);
+    }
+  } catch {
+    // Fail silently on browsers without switch support
+  }
+}
 
 export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   activeTab,
   setActiveTab,
 }) => {
   const { isTouchDevice } = useDeviceInput();
+  const { language } = useLedger();
   const barRef = useRef<HTMLDivElement>(null);
 
   const activeIndex = TABS.findIndex(t => t.id === activeTab);
@@ -76,14 +125,8 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
       const targetIdx = Math.max(0, Math.min(TABS.length - 1, Math.floor(relativeX / slotWidth)));
 
       if (targetIdx !== activeIndex) {
+        triggerTabHaptic();
         setActiveTab(TABS[targetIdx].id);
-        try {
-          if (typeof navigator !== 'undefined' && navigator.vibrate) {
-            navigator.vibrate(6);
-          }
-        } catch {
-          // Ignore
-        }
       }
     }
   };
@@ -120,6 +163,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
       {TABS.map(tab => {
         const isActive = activeTab === tab.id;
         const Icon = tab.icon;
+        const label = TAB_LABELS[language][tab.id];
 
         return (
           <button
@@ -127,7 +171,10 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
             type="button"
             onClick={() => {
               if (!dragPointerState.current.hasMoved) {
-                setActiveTab(tab.id);
+                if (activeTab !== tab.id) {
+                  triggerTabHaptic();
+                  setActiveTab(tab.id);
+                }
               }
             }}
             className={`relative flex-1 py-2 sm:py-2.5 px-2 rounded-full flex flex-col items-center justify-center min-h-[52px] sm:min-h-[56px] active:scale-95 transition-transform duration-150 cursor-pointer select-none ${
@@ -135,7 +182,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
                 ? 'text-zinc-950 dark:text-white font-bold'
                 : 'text-zinc-600/90 dark:text-zinc-400/90 hover:text-zinc-950 dark:hover:text-white font-medium'
             }`}
-            aria-label={tab.label}
+            aria-label={label}
           >
             {/* Fluid Morphing Active Tab Pill (iOS 26 Liquid Glass) */}
             {isActive && (
@@ -157,7 +204,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
               }`}
             />
             <span className="relative z-10 text-xs sm:text-[13px] tracking-tight mt-0.5 sm:mt-1 drop-shadow-sm">
-              {tab.label}
+              {label}
             </span>
           </button>
         );

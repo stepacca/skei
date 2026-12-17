@@ -1,10 +1,13 @@
 import React, { useState, useMemo, useEffect, useId } from 'react';
 import { motion, AnimatePresence, LayoutGroup } from 'motion/react';
-import { X, Calendar, ArrowDown, ArrowUpDown, Check, ChevronDown } from 'lucide-react';
+import { X, Calendar, ArrowDown, ArrowUpDown, Check, ChevronDown, Layers } from 'lucide-react';
 import { useLedger } from '../context/LedgerContext';
 import { useTheme } from '../context/ThemeContext';
 import { ACCORDION_TRANSITION, EASE_SETTLE } from '../utils/motion';
 import { Transaction } from '../types';
+import type { CategoryBudgetSnapshot } from '../utils/budgetMath';
+import { EmojiGlyph } from './EmojiGlyph';
+import { BudgetProgressBar } from './BudgetProgressBar';
 import { getIcon } from '../utils/icons';
 import {
   generateCategoryShades,
@@ -13,9 +16,22 @@ import {
   DISTINCT_CATEGORY_PALETTE,
   DISTINCT_INCOME_PALETTE,
 } from '../utils/colors';
-import { formatShortDate } from '../utils/format';
+import { formatShortDate, round2 } from '../utils/format';
 import { resolveAutoTransactionNote } from '../utils/transactionNaming';
 import { INITIAL_CATEGORY_GROUPS } from '../data/initialData';
+import {
+  getPersonalExpenseShare,
+  getTxCategoryAllocations,
+  isPersonalIncome,
+  TxCategoryAllocation,
+} from '../utils/ledgerMath';
+import {
+  formatMovementCount,
+  getLocalizedCategoryName,
+  getLocalizedSubcategoryName,
+  TRANSLATIONS,
+} from '../utils/i18n';
+import { SharedAvatarStack } from './SharedAvatarStack';
 
 interface CategoryBreakdownSectionProps {
   transactions: Transaction[];
@@ -28,6 +44,7 @@ interface CategoryBreakdownSectionProps {
   filteredListTitle?: string;
   emptyFilterHint?: string;
   resetKey?: string;
+  budgetCategories?: Record<string, CategoryBudgetSnapshot>;
 }
 
 export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> = ({
@@ -37,21 +54,57 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
   onSelectTransaction,
   centerLabel,
   emptyMessage,
-  listTitle = 'Period Movements Overview',
-  filteredListTitle = 'Filtered Movements',
-  emptyFilterHint = 'Tap any category or subcategory to filter',
+  listTitle,
+  filteredListTitle,
+  emptyFilterHint,
   resetKey,
+  budgetCategories,
 }) => {
   const { resolvedTheme } = useTheme();
   const {
     categoryGroups,
+    derivedSharedCategories,
+    sharedCategoryMembers,
+    sharedSubcategoryMembers,
     accounts,
     tags,
+    derivedSharedTags,
     mainCurrency,
     formatCurrency,
     formatEUR,
     updateTransaction,
+    language,
   } = useLedger();
+
+  const t = TRANSLATIONS[language];
+  const isIt = language === 'it';
+
+  const resolvedListTitle =
+    listTitle || (isIt ? 'Panoramica movimenti del periodo' : 'Period Movements Overview');
+  const resolvedFilteredTitle =
+    filteredListTitle || (isIt ? 'Movimenti filtrati' : 'Filtered Movements');
+  const resolvedEmptyFilterHint =
+    emptyFilterHint ||
+    (isIt
+      ? 'Tocca una categoria o sottocategoria per filtrare'
+      : 'Tap any category or subcategory to filter');
+
+  const allCategories = useMemo(() => {
+    const localCats = categoryGroups.flatMap(g => g.categories);
+    const localIds = new Set(localCats.map(c => c.id));
+    return [...localCats, ...derivedSharedCategories.filter(c => !localIds.has(c.id))];
+  }, [categoryGroups, derivedSharedCategories]);
+
+  const allKnownTags = useMemo(() => {
+    const localIds = new Set(tags.map(tg => tg.id));
+    const localNames = new Set(tags.map(tg => tg.name.trim().toLowerCase()));
+    return [
+      ...tags,
+      ...derivedSharedTags.filter(
+        tg => !localIds.has(tg.id) && !localNames.has(tg.name.trim().toLowerCase())
+      ),
+    ];
+  }, [tags, derivedSharedTags]);
 
   const [hoveredCategory, setHoveredCategory] = useState<{
     name: string;
@@ -80,6 +133,64 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
   const [editingTitleTxId, setEditingTitleTxId] = useState<string | null>(null);
   const [editingTitleValue, setEditingTitleValue] = useState<string>('');
 
+  const resolveAllocationCatAndSub = (
+    alloc: Pick<
+      TxCategoryAllocation,
+      'categoryId' | 'subcategoryId' | 'categorySnapshot' | 'subcategorySnapshot'
+    >,
+    fallbackTx?: Pick<Transaction, 'varianceTag'>
+  ) => {
+    let cat = allCategories.find(c => c.id === alloc.categoryId);
+    if (!cat && fallbackTx?.varianceTag === 'repayment_extra') {
+      cat = allCategories.find(c => c.id === 'cat-repayment-extras');
+    } else if (!cat && fallbackTx?.varianceTag === 'unrecovered_discount') {
+      cat = allCategories.find(c => c.id === 'cat-unrecovered-debt');
+    }
+
+    const catName = cat
+      ? getLocalizedCategoryName(cat.id, cat.name, language)
+      : alloc.categorySnapshot?.name
+      ? getLocalizedCategoryName(
+          alloc.categorySnapshot.id || alloc.categoryId || '',
+          alloc.categorySnapshot.name,
+          language
+        )
+      : fallbackTx?.varianceTag === 'repayment_extra'
+      ? getLocalizedCategoryName('cat-repayment-extras', 'Repayment Round-Ups', language)
+      : fallbackTx?.varianceTag === 'unrecovered_discount'
+      ? getLocalizedCategoryName('cat-unrecovered-debt', 'Repayment Shortfalls', language)
+      : isIt
+      ? 'Senza categoria'
+      : 'Uncategorized';
+
+    const catId = cat
+      ? cat.id
+      : fallbackTx?.varianceTag === 'repayment_extra'
+      ? 'cat-repayment-extras'
+      : fallbackTx?.varianceTag === 'unrecovered_discount'
+      ? 'cat-unrecovered-debt'
+      : alloc.categorySnapshot?.id ||
+        (alloc.categorySnapshot?.name ? `snapshot:${alloc.categorySnapshot.name}` : 'uncat');
+
+    const sub = cat?.subcategories?.find(s => s.id === alloc.subcategoryId);
+    const subId = sub?.id || alloc.subcategorySnapshot?.id || alloc.subcategoryId;
+    const subName = sub
+      ? getLocalizedSubcategoryName(sub.id, sub.name, language)
+      : alloc.subcategorySnapshot?.name
+      ? getLocalizedSubcategoryName(
+          alloc.subcategorySnapshot.id || alloc.subcategoryId || '',
+          alloc.subcategorySnapshot.name,
+          language
+        )
+      : isIt
+      ? 'Generale / Principale'
+      : 'General / Main';
+
+    return { cat, catName, catId, sub, subId, subName };
+  };
+
+  const resolveTxCatAndSub = (tx: Transaction) => resolveAllocationCatAndSub(tx, tx);
+
   const handleStartTitleEdit = (e: React.MouseEvent, tx: Transaction) => {
     e.stopPropagation();
     setEditingTitleTxId(tx.id);
@@ -88,11 +199,10 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
 
   const handleSaveTitleEdit = (txId: string) => {
     const trimmed = editingTitleValue.trim();
-    const currentTx = transactions.find(t => t.id === txId);
+    const currentTx = transactions.find(tr => tr.id === txId);
     if (currentTx) {
       if (!trimmed) {
-        const flatCats = categoryGroups.flatMap(g => g.categories);
-        const cat = flatCats.find(c => c.id === currentTx.categoryId) || null;
+        const cat = allCategories.find(c => c.id === currentTx.categoryId) || null;
         const sub = cat?.subcategories?.find(s => s.id === currentTx.subcategoryId) || null;
         const autoNote = resolveAutoTransactionNote({
           type: currentTx.type,
@@ -133,12 +243,10 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
     const isExpense = distKind === 'expense';
     const total = totalAmount;
 
-    const filtered = transactions.filter(t => {
-      if (t.varianceTag === 'balance_adjustment') return false;
-      if (isExpense) return t.type === 'expense';
-      if (t.type !== 'income') return false;
-      if (t.tags?.includes('debt_repayment') && t.varianceTag !== 'repayment_extra') return false;
-      return true;
+    const filtered = transactions.filter(tr => {
+      if (tr.varianceTag === 'balance_adjustment') return false;
+      if (isExpense) return tr.type === 'expense';
+      return isPersonalIncome(tr);
     });
 
     const map = new Map<
@@ -147,8 +255,9 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
         id: string;
         name: string;
         amount: number;
+        txIds: Set<string>;
         color: string;
-        subMap: Map<string, { name: string; amount: number }>;
+        subMap: Map<string, { id?: string; name: string; amount: number; txIds: Set<string> }>;
       }
     >();
 
@@ -157,65 +266,86 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
 
     let cIdx = 0;
     for (const tx of filtered) {
-      let share = tx.amount;
-      if (isExpense) {
-        if (tx.varianceTag === 'unrecovered_discount') {
-          share = tx.amount;
-        } else if (tx.owedAmount && tx.owedAmount > 0) {
-          share = Math.max(0, tx.amount - tx.owedAmount);
-        }
-      }
-
+      const share = isExpense ? getPersonalExpenseShare(tx) : round2(Number(tx.amount) || 0);
       if (share <= 0) continue;
 
-      const cat = categoryGroups
-        .flatMap(g => g.categories)
-        .find(c => c.id === tx.categoryId);
-      const name = cat ? cat.name : 'Uncategorized';
-      const catId = cat ? cat.id : 'uncat';
+      const allocations: TxCategoryAllocation[] = isExpense
+        ? getTxCategoryAllocations(tx, share)
+        : [
+            {
+              categoryId: tx.categoryId,
+              subcategoryId: tx.subcategoryId,
+              categorySnapshot: tx.categorySnapshot,
+              subcategorySnapshot: tx.subcategorySnapshot,
+              amount: share,
+            },
+          ];
 
-      let item = map.get(name);
-      if (!item) {
-        const canonical = INITIAL_CATEGORY_GROUPS.flatMap(g => g.categories).find(c => c.id === catId);
-        let baseColor = cat?.color;
+      for (const alloc of allocations) {
+        if (alloc.amount <= 0) continue;
+        const { cat, catName: name, catId, subId, subName } = resolveAllocationCatAndSub(alloc, tx);
 
-        const lowerColor = (baseColor || '').toLowerCase().trim();
-        const isLegacyBlack = !lowerColor || lowerColor === '#09090b' || lowerColor === '#000000' || lowerColor === '#18181b';
-        const isLegacyFoodPink = catId === 'cat-food' && (lowerColor === '#e11d48' || lowerColor === '#be185d' || lowerColor === '#db2777');
-        const isLegacyShoppingPink = catId === 'cat-shopping-tech' && (lowerColor === '#e11d48' || lowerColor === '#be185d');
-        const isLegacyInvestmentGreen = catId === 'cat-investments' && (lowerColor === '#059669' || lowerColor === '#16a34a');
+        let item = map.get(name);
+        if (!item) {
+          const canonical = INITIAL_CATEGORY_GROUPS.flatMap(g => g.categories).find(
+            c => c.id === catId
+          );
+          let baseColor = cat?.color || alloc.categorySnapshot?.color || tx.categorySnapshot?.color;
 
-        if (isLegacyBlack || isLegacyFoodPink || isLegacyShoppingPink || isLegacyInvestmentGreen) {
-          baseColor = canonical?.color || colors[cIdx % colors.length];
-        }
+          const lowerColor = (baseColor || '').toLowerCase().trim();
+          const isLegacyBlack =
+            !lowerColor ||
+            lowerColor === '#09090b' ||
+            lowerColor === '#000000' ||
+            lowerColor === '#18181b';
+          const isLegacyFoodPink =
+            catId === 'cat-food' &&
+            (lowerColor === '#e11d48' || lowerColor === '#be185d' || lowerColor === '#db2777');
+          const isLegacyShoppingPink =
+            catId === 'cat-shopping-tech' &&
+            (lowerColor === '#e11d48' || lowerColor === '#be185d');
+          const isLegacyInvestmentGreen =
+            catId === 'cat-investments' &&
+            (lowerColor === '#059669' || lowerColor === '#16a34a');
 
-        let assignedColor = normalizeCategoryColor(baseColor, cIdx, colors);
-
-        if (usedColors.has(assignedColor.toLowerCase())) {
-          const nextUnused = colors.find(col => !usedColors.has(col.toLowerCase()));
-          if (nextUnused) {
-            assignedColor = nextUnused;
+          if (isLegacyBlack || isLegacyFoodPink || isLegacyShoppingPink || isLegacyInvestmentGreen) {
+            baseColor = canonical?.color || colors[cIdx % colors.length];
           }
+
+          let assignedColor = normalizeCategoryColor(baseColor, cIdx, colors);
+
+          if (usedColors.has(assignedColor.toLowerCase())) {
+            const nextUnused = colors.find(col => !usedColors.has(col.toLowerCase()));
+            if (nextUnused) {
+              assignedColor = nextUnused;
+            }
+          }
+          usedColors.add(assignedColor.toLowerCase());
+          cIdx++;
+
+          item = {
+            id: catId,
+            name,
+            amount: 0,
+            txIds: new Set<string>(),
+            color: assignedColor,
+            subMap: new Map(),
+          };
+          map.set(name, item);
         }
-        usedColors.add(assignedColor.toLowerCase());
-        cIdx++;
+        item.amount = round2(item.amount + alloc.amount);
+        item.txIds.add(tx.id);
 
-        item = {
-          id: catId,
-          name,
+        const currentSub = item.subMap.get(subName) || {
+          id: subId,
+          name: subName,
           amount: 0,
-          color: assignedColor,
-          subMap: new Map(),
+          txIds: new Set<string>(),
         };
-        map.set(name, item);
+        currentSub.amount = round2(currentSub.amount + alloc.amount);
+        currentSub.txIds.add(tx.id);
+        item.subMap.set(subName, currentSub);
       }
-      item.amount += share;
-
-      const sub = cat?.subcategories?.find(s => s.id === tx.subcategoryId);
-      const subName = sub ? sub.name : 'General / Main';
-      const currentSub = item.subMap.get(subName) || { name: subName, amount: 0 };
-      currentSub.amount += share;
-      item.subMap.set(subName, currentSub);
     }
 
     return Array.from(map.values())
@@ -224,7 +354,10 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
         const subList = Array.from(item.subMap.values()).sort((a, b) => b.amount - a.amount);
         const shades = generateCategoryShades(item.color, subList.length);
         const subcategories = subList.map((s, idx) => ({
-          ...s,
+          id: s.id,
+          name: s.name,
+          amount: s.amount,
+          txCount: s.txIds.size,
           color: shades[idx] || item.color,
           percent: item.amount > 0 ? (s.amount / item.amount) * 100 : 0,
           overallPercent: total > 0 ? (s.amount / total) * 100 : 0,
@@ -234,12 +367,13 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
           id: item.id,
           name: item.name,
           amount: item.amount,
+          txCount: item.txIds.size,
           color: item.color,
           percent: total > 0 ? (item.amount / total) * 100 : 0,
           subcategories,
         };
       });
-  }, [transactions, categoryGroups, totalAmount, distKind]);
+  }, [transactions, allCategories, totalAmount, distKind, language]);
 
   const wheelSlices = useMemo(() => {
     const slices: Array<{
@@ -295,36 +429,37 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
 
   const overviewTransactions = useMemo(() => {
     const isExpense = distKind === 'expense';
-    let list = transactions.filter(t => {
-      if (t.varianceTag === 'balance_adjustment') return false;
+    let list = transactions.filter(tr => {
+      if (tr.varianceTag === 'balance_adjustment') return false;
       if (isExpense) {
-        return t.type === 'expense';
-      } else {
-        if (t.type !== 'income') return false;
-        if (t.tags?.includes('debt_repayment') && t.varianceTag !== 'repayment_extra') return false;
-        return true;
+        return tr.type === 'expense' && getPersonalExpenseShare(tr) > 0;
       }
+      return isPersonalIncome(tr);
     });
 
     if (selectedCategoryFilter) {
-      list = list.filter(t => {
-        const cat = categoryGroups
-          .flatMap(g => g.categories)
-          .find(c => c.id === t.categoryId);
-        const catName = cat ? cat.name : 'Uncategorized';
-
+      list = list.filter(tr => {
+        if (isExpense) {
+          const allocations = getTxCategoryAllocations(tr, getPersonalExpenseShare(tr));
+          return allocations.some(alloc => {
+            const { catName, subName } = resolveAllocationCatAndSub(alloc, tr);
+            if (catName !== selectedCategoryFilter.categoryName) return false;
+            if (
+              selectedCategoryFilter.subcategoryName &&
+              subName !== selectedCategoryFilter.subcategoryName
+            ) {
+              return false;
+            }
+            return true;
+          });
+        }
+        const { catName, subName } = resolveTxCatAndSub(tr);
         if (catName !== selectedCategoryFilter.categoryName) {
           return false;
         }
-
-        if (selectedCategoryFilter.subcategoryName) {
-          const sub = cat?.subcategories?.find(s => s.id === t.subcategoryId);
-          const subName = sub ? sub.name : 'General / Main';
-          if (subName !== selectedCategoryFilter.subcategoryName) {
-            return false;
-          }
+        if (selectedCategoryFilter.subcategoryName && subName !== selectedCategoryFilter.subcategoryName) {
+          return false;
         }
-
         return true;
       });
     }
@@ -343,27 +478,48 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
         ? (a.createdAt || '').localeCompare(b.createdAt || '')
         : (b.createdAt || '').localeCompare(a.createdAt || '');
     });
-  }, [transactions, distKind, selectedCategoryFilter, categoryGroups, sortBy, sortDirection]);
+  }, [transactions, distKind, selectedCategoryFilter, allCategories, sortBy, sortDirection, language]);
 
   const overviewTotal = useMemo(() => {
     const isExpense = distKind === 'expense';
-    return overviewTransactions.reduce((sum, t) => {
-      let share = t.amount;
-      if (isExpense) {
-        if (t.varianceTag === 'unrecovered_discount') {
-          share = t.amount;
-        } else if (t.owedAmount && t.owedAmount > 0) {
-          share = Math.max(0, t.amount - t.owedAmount);
+    return round2(
+      overviewTransactions.reduce((sum, tr) => {
+        const share = isExpense ? getPersonalExpenseShare(tr) : round2(Number(tr.amount) || 0);
+        if (isExpense && selectedCategoryFilter) {
+          const matchingSum = getTxCategoryAllocations(tr, share)
+            .filter(alloc => {
+              const { catName, subName } = resolveAllocationCatAndSub(alloc, tr);
+              if (catName !== selectedCategoryFilter.categoryName) return false;
+              if (
+                selectedCategoryFilter.subcategoryName &&
+                subName !== selectedCategoryFilter.subcategoryName
+              ) {
+                return false;
+              }
+              return true;
+            })
+            .reduce((s, a) => round2(s + a.amount), 0);
+          return sum + matchingSum;
         }
-      }
-      return sum + share;
-    }, 0);
-  }, [overviewTransactions, distKind]);
+        return sum + share;
+      }, 0)
+    );
+  }, [overviewTransactions, distKind, selectedCategoryFilter, allCategories, language]);
 
-  const defaultCenterLabel = centerLabel || (distKind === 'expense' ? 'Total Outflow' : 'Total Inflow');
+  const defaultCenterLabel =
+    centerLabel ||
+    (distKind === 'expense'
+      ? isIt
+        ? 'Totale Uscite'
+        : 'Total Outflow'
+      : isIt
+      ? 'Totale Entrate'
+      : 'Total Inflow');
   const defaultEmptyMsg =
     emptyMessage ||
-    (distKind === 'expense' ? 'No expenses recorded in this period.' : 'No income recorded in this period.');
+    (distKind === 'expense' ? t.stats.noExpensesPeriod : t.stats.noIncomePeriod);
+
+  const ofWord = isIt ? 'di' : 'of';
 
   return (
     <div className="space-y-4">
@@ -416,9 +572,11 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                     const sliceArc = (slice.percent / 100) * circumference;
 
                     const gap = isCategoryBoundary
-                      ? (sliceArc > 4 ? 2.5 : Math.max(0.6, sliceArc * 0.25))
+                      ? sliceArc > 4
+                        ? 2.5
+                        : Math.max(0.6, sliceArc * 0.25)
                       : 0;
-                    const antiAliasOverlap = (!isCategoryBoundary && wheelSlices.length > 1) ? 0.35 : 0;
+                    const antiAliasOverlap = !isCategoryBoundary && wheelSlices.length > 1 ? 0.35 : 0;
                     const dashLength = Math.max(0.4, sliceArc - gap + antiAliasOverlap);
                     const dasharray = `${dashLength} ${circumference}`;
                     const offset = -accumulatedOffset;
@@ -441,7 +599,9 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                         onClick={() => {
                           setSelectedCategoryFilter({
                             categoryName: slice.categoryName,
-                            subcategoryName: slice.isDirectCategory ? undefined : slice.subcategoryName,
+                            subcategoryName: slice.isDirectCategory
+                              ? undefined
+                              : slice.subcategoryName,
                             color: slice.color,
                           });
                         }}
@@ -452,7 +612,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                               : `${slice.categoryName} › ${slice.subcategoryName}`,
                             subTitle: slice.isDirectCategory
                               ? undefined
-                              : `${slice.parentPercent.toFixed(0)}% of ${slice.categoryName}`,
+                              : `${slice.parentPercent.toFixed(0)}% ${ofWord} ${slice.categoryName}`,
                             amount: slice.amount,
                             percent: slice.percent,
                             color: slice.color,
@@ -489,7 +649,9 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                     {formatEUR(hoveredCategory ? hoveredCategory.amount : totalAmount)}
                   </span>
                   <span className="text-[10px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-                    {hoveredCategory ? `${hoveredCategory.percent.toFixed(1).replace('.', ',')}%` : '100%'}
+                    {hoveredCategory
+                      ? `${hoveredCategory.percent.toFixed(1).replace('.', ',')}%`
+                      : '100%'}
                   </span>
                   {hoveredCategory?.subTitle && (
                     <span className="text-[9px] text-zinc-400 dark:text-zinc-500 font-mono truncate max-w-[110px] mt-0.5">
@@ -501,7 +663,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
             </div>
           </div>
 
-          {/* Category rows with Subcategory drill-down */}
+          {/* Category rows with explicit movement counts and Subcategory drill-down */}
           <div className="w-full max-w-xs sm:max-w-sm md:max-w-md space-y-1.5 text-xs max-h-72 overflow-y-auto pr-1">
             {categoryBreakdown.map(item => {
               const isExpanded = expandedCatName === item.name;
@@ -509,8 +671,9 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
               const isCatFiltered =
                 selectedCategoryFilter?.categoryName === item.name &&
                 !selectedCategoryFilter?.subcategoryName;
-              const isCatInFilterPath =
-                selectedCategoryFilter?.categoryName === item.name;
+              const isCatInFilterPath = selectedCategoryFilter?.categoryName === item.name;
+              const catSharedMembers = sharedCategoryMembers[item.id] || [];
+              const catBudget = distKind === 'expense' ? budgetCategories?.[item.id] : undefined;
 
               return (
                 <div key={item.name} className="space-y-1">
@@ -530,7 +693,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                     onMouseEnter={() =>
                       setHoveredCategory({
                         name: item.name,
-                        subTitle: hasSubs ? `${item.subcategories.length} subcategories` : undefined,
+                        subTitle: formatMovementCount(item.txCount, language),
                         amount: item.amount,
                         percent: item.percent,
                         color: item.color,
@@ -538,41 +701,126 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                       })
                     }
                     onMouseLeave={() => setHoveredCategory(null)}
-                    className={`p-2 rounded-xl flex items-center justify-between cursor-pointer transition-colors ${
+                    className={`p-2 rounded-xl cursor-pointer transition-colors ${
                       isCatFiltered
                         ? 'bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs ring-2 ring-zinc-950 dark:ring-zinc-100'
                         : isCatInFilterPath
                         ? 'bg-zinc-100 dark:bg-zinc-800 ring-1 ring-zinc-300 dark:ring-zinc-700'
-                        : hoveredCategory?.name === item.name || hoveredCategory?.name.startsWith(`${item.name} › `) || isExpanded
+                        : hoveredCategory?.name === item.name ||
+                          hoveredCategory?.name.startsWith(`${item.name} › `) ||
+                          isExpanded
                         ? 'bg-zinc-100 dark:bg-zinc-800'
                         : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
                     }`}
                   >
-                    <div className="flex items-center gap-2 truncate">
-                      <div
-                        className="w-2.5 h-2.5 rounded-full shrink-0 aspect-square"
-                        style={{ backgroundColor: item.color }}
-                      />
-                      <span className={`font-semibold truncate ${isCatFiltered ? 'text-white dark:text-zinc-950' : 'text-zinc-800 dark:text-zinc-200'}`}>
-                        {item.name}
-                      </span>
-                      {hasSubs && (
-                        <span className={`inline-flex items-center gap-0.5 text-[10px] font-mono ${isCatFiltered ? 'text-zinc-300 dark:text-zinc-600' : 'text-zinc-400 dark:text-zinc-500'}`}>
-                          <span>({item.subcategories.length})</span>
-                          <ChevronDown
-                            className={`w-3 h-3 transition-transform duration-200 ${
-                              isExpanded ? 'rotate-180' : ''
-                            }`}
-                          />
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div
+                          className="w-2.5 h-2.5 rounded-full shrink-0 aspect-square"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span
+                          className={`font-semibold truncate ${
+                            isCatFiltered
+                              ? 'text-white dark:text-zinc-950'
+                              : 'text-zinc-800 dark:text-zinc-200'
+                          }`}
+                        >
+                          {item.name}
                         </span>
-                      )}
+                        {catSharedMembers.length > 0 && (
+                          <SharedAvatarStack
+                            members={catSharedMembers}
+                            size="xs"
+                            max={2}
+                            ringClassName="ring-1 ring-white dark:ring-zinc-900"
+                          />
+                        )}
+                        <span
+                          className={`text-[10px] font-mono shrink-0 ${
+                            isCatFiltered
+                              ? 'text-zinc-300 dark:text-zinc-600'
+                              : 'text-zinc-400 dark:text-zinc-500'
+                          }`}
+                        >
+                          {formatMovementCount(item.txCount, language)}
+                        </span>
+                        {hasSubs && (
+                          <ChevronDown
+                            className={`w-3 h-3 shrink-0 transition-transform duration-200 ${
+                              isCatFiltered
+                                ? 'text-zinc-300 dark:text-zinc-600'
+                                : 'text-zinc-400 dark:text-zinc-500'
+                            } ${isExpanded ? 'rotate-180' : ''}`}
+                          />
+                        )}
+                      </div>
+                      <div
+                        className={`font-mono font-bold tabular-nums shrink-0 ml-2 ${
+                          isCatFiltered
+                            ? 'text-white dark:text-zinc-950'
+                            : 'text-zinc-950 dark:text-white'
+                        }`}
+                      >
+                        {formatEUR(item.amount)}{' '}
+                        <span
+                          className={`text-[10px] font-normal ${
+                            isCatFiltered
+                              ? 'text-zinc-300 dark:text-zinc-600'
+                              : 'text-zinc-400 dark:text-zinc-500'
+                          }`}
+                        >
+                          ({item.percent.toFixed(0)}%)
+                        </span>
+                      </div>
                     </div>
-                    <div className={`font-mono font-bold tabular-nums shrink-0 ml-2 ${isCatFiltered ? 'text-white dark:text-zinc-950' : 'text-zinc-950 dark:text-white'}`}>
-                      {formatEUR(item.amount)}{' '}
-                      <span className={`text-[10px] font-normal ${isCatFiltered ? 'text-zinc-300 dark:text-zinc-600' : 'text-zinc-400 dark:text-zinc-500'}`}>
-                        ({item.percent.toFixed(0)}%)
-                      </span>
-                    </div>
+
+                    {catBudget && (
+                      <div className="mt-1.5 space-y-1">
+                        <BudgetProgressBar
+                          meter={catBudget}
+                          variant="compact"
+                          inverse={isCatFiltered}
+                        />
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
+                          <span
+                            className={
+                              isCatFiltered
+                                ? 'text-zinc-300 dark:text-zinc-600'
+                                : 'text-zinc-500 dark:text-zinc-400'
+                            }
+                          >
+                            {formatEUR(catBudget.spent)}
+                            {catBudget.committedRecurring > 0 && (
+                              <span className="text-amber-500 dark:text-amber-400">
+                                {' '}
+                                + {formatEUR(catBudget.committedRecurring)} {t.budget.committedLabel.toLowerCase()}
+                              </span>
+                            )}{' '}
+                            {t.budget.ofLimitLabel.replace('{limit}', formatEUR(catBudget.effectiveLimit))}
+                          </span>
+                          <span
+                            className={`font-semibold shrink-0 ${
+                              catBudget.status === 'over'
+                                ? isCatFiltered
+                                  ? 'text-rose-300 dark:text-rose-600'
+                                  : 'text-rose-600 dark:text-rose-400'
+                                : catBudget.status === 'warning'
+                                ? isCatFiltered
+                                  ? 'text-orange-300 dark:text-orange-700'
+                                  : 'text-orange-600 dark:text-orange-400'
+                                : isCatFiltered
+                                ? 'text-emerald-300 dark:text-emerald-700'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            {catBudget.overage > 0
+                              ? t.budget.overLimitLabel.replace('{amount}', formatEUR(catBudget.overage))
+                              : t.budget.remainingLabel.replace('{amount}', formatEUR(catBudget.remaining))}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Collapsible Subcategories list */}
@@ -588,10 +836,16 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                       >
                         <div className="pl-3 pr-1.5 py-1.5 space-y-1 bg-zinc-50/80 dark:bg-zinc-800/40 rounded-xl border border-zinc-200/60 dark:border-zinc-800">
                           {item.subcategories.map(sub => {
-                            const isSubHovered = hoveredCategory?.name === `${item.name} › ${sub.name}`;
+                            const isSubHovered =
+                              hoveredCategory?.name === `${item.name} › ${sub.name}`;
                             const isSubFiltered =
                               selectedCategoryFilter?.categoryName === item.name &&
                               selectedCategoryFilter?.subcategoryName === sub.name;
+                            const subMembers =
+                              (sub.id &&
+                                (sharedSubcategoryMembers[`${item.id}::${sub.id}`] ||
+                                  sharedSubcategoryMembers[sub.id])) ||
+                              [];
 
                             return (
                               <div
@@ -617,7 +871,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                                 onMouseEnter={() =>
                                   setHoveredCategory({
                                     name: `${item.name} › ${sub.name}`,
-                                    subTitle: `${sub.percent.toFixed(0)}% of ${item.name}`,
+                                    subTitle: `${sub.percent.toFixed(0)}% ${ofWord} ${item.name}`,
                                     amount: sub.amount,
                                     percent: sub.overallPercent,
                                     color: sub.color,
@@ -634,16 +888,36 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                                     : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/50'
                                 }`}
                               >
-                                <div className="flex items-center gap-2 truncate">
+                                <div className="flex items-center gap-2 min-w-0">
                                   <div
                                     className="w-2 h-2 rounded-full shrink-0 shadow-2xs"
                                     style={{ backgroundColor: sub.color }}
                                   />
                                   <span className="truncate">{sub.name}</span>
+                                  {subMembers.length > 0 && (
+                                    <SharedAvatarStack
+                                      members={subMembers}
+                                      size="xs"
+                                      max={2}
+                                      ringClassName="ring-1 ring-white dark:ring-zinc-900"
+                                    />
+                                  )}
                                 </div>
-                                <span className={`font-mono tabular-nums shrink-0 ${isSubFiltered ? 'text-white dark:text-zinc-950' : 'text-zinc-900 dark:text-zinc-200'}`}>
+                                <span
+                                  className={`font-mono tabular-nums shrink-0 ${
+                                    isSubFiltered
+                                      ? 'text-white dark:text-zinc-950'
+                                      : 'text-zinc-900 dark:text-zinc-200'
+                                  }`}
+                                >
                                   {formatEUR(sub.amount)}{' '}
-                                  <span className={`text-[10px] font-normal ${isSubFiltered ? 'text-zinc-300 dark:text-zinc-600' : 'text-zinc-400'}`}>
+                                  <span
+                                    className={`text-[10px] font-normal ${
+                                      isSubFiltered
+                                        ? 'text-zinc-300 dark:text-zinc-600'
+                                        : 'text-zinc-400'
+                                    }`}
+                                  >
                                     ({sub.percent.toFixed(0)}%)
                                   </span>
                                 </span>
@@ -666,7 +940,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-bold text-zinc-950 dark:text-white uppercase tracking-wider">
-              {selectedCategoryFilter ? filteredListTitle : listTitle}
+              {selectedCategoryFilter ? resolvedFilteredTitle : resolvedListTitle}
             </span>
             <AnimatePresence initial={false}>
               {selectedCategoryFilter && (
@@ -699,12 +973,13 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
               )}
             </AnimatePresence>
             <span className="text-[11px] text-zinc-400 dark:text-zinc-500 font-mono">
-              ({overviewTransactions.length} {overviewTransactions.length === 1 ? 'movement' : 'movements'} · {formatEUR(overviewTotal)})
+              ({formatMovementCount(overviewTransactions.length, language)} ·{' '}
+              {formatEUR(overviewTotal)})
             </span>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap justify-between sm:justify-end">
-            {/* Sort by Date or Amount (Asc / Desc) with Sliding Spring Pill */}
+            {/* Sort by Date or Amount */}
             <LayoutGroup id={`breakdown-sort-${sortScopeId}`}>
               <div className="relative inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 rounded-xl select-none text-[11px] shrink-0">
                 <motion.button
@@ -723,13 +998,6 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                       ? 'text-zinc-950 dark:text-white'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
                   }`}
-                  title={
-                    sortBy === 'date'
-                      ? sortDirection === 'desc'
-                        ? 'Newest first (tap for oldest)'
-                        : 'Oldest first (tap for newest)'
-                      : 'Sort by date'
-                  }
                 >
                   {sortBy === 'date' && (
                     <motion.div
@@ -739,7 +1007,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                     />
                   )}
                   <Calendar className="w-3 h-3 shrink-0" />
-                  <span>Date</span>
+                  <span>{t.common.date}</span>
                   <AnimatePresence initial={false}>
                     {sortBy === 'date' && (
                       <motion.span
@@ -777,13 +1045,6 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                       ? 'text-zinc-950 dark:text-white'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
                   }`}
-                  title={
-                    sortBy === 'amount'
-                      ? sortDirection === 'desc'
-                        ? 'Highest amount first (tap for lowest)'
-                        : 'Lowest amount first (tap for highest)'
-                      : 'Sort by amount (highest first)'
-                  }
                 >
                   {sortBy === 'amount' && (
                     <motion.div
@@ -803,7 +1064,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                   ) : (
                     <ArrowUpDown className="w-3 h-3 shrink-0" />
                   )}
-                  <span>Amount</span>
+                  <span>{t.common.amount}</span>
                 </motion.button>
               </div>
             </LayoutGroup>
@@ -815,12 +1076,12 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                 onClick={() => setSelectedCategoryFilter(null)}
                 className="text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white flex items-center gap-1 cursor-pointer transition-colors px-2 py-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
-                <span>Clear filter</span>
+                <span>{isIt ? 'Rimuovi filtro' : 'Clear filter'}</span>
                 <X className="w-3.5 h-3.5" />
               </motion.button>
             ) : (
               <span className="text-[11px] text-zinc-400 dark:text-zinc-500 italic hidden md:inline">
-                {emptyFilterHint}
+                {resolvedEmptyFilterHint}
               </span>
             )}
           </div>
@@ -837,9 +1098,17 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
               className="p-6 rounded-2xl bg-zinc-50 dark:bg-zinc-800/40 text-center text-xs text-zinc-400 dark:text-zinc-500"
             >
               {selectedCategoryFilter
-                ? `No ${distKind}s recorded in ${selectedCategoryFilter.categoryName}${
-                    selectedCategoryFilter.subcategoryName ? ` › ${selectedCategoryFilter.subcategoryName}` : ''
-                  } for this selection.`
+                ? isIt
+                  ? `Nessun movimento trovato in ${selectedCategoryFilter.categoryName}${
+                      selectedCategoryFilter.subcategoryName
+                        ? ` › ${selectedCategoryFilter.subcategoryName}`
+                        : ''
+                    }.`
+                  : `No movements recorded in ${selectedCategoryFilter.categoryName}${
+                      selectedCategoryFilter.subcategoryName
+                        ? ` › ${selectedCategoryFilter.subcategoryName}`
+                        : ''
+                    } for this selection.`
                 : defaultEmptyMsg}
             </motion.div>
           ) : (
@@ -852,10 +1121,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
               className="divide-y divide-zinc-100 dark:divide-zinc-800/80 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 overflow-hidden bg-white dark:bg-zinc-900 max-h-96 overflow-y-auto"
             >
               {overviewTransactions.map(tx => {
-                const cat = categoryGroups
-                  .flatMap(g => g.categories)
-                  .find(c => c.id === tx.categoryId);
-                const sub = cat?.subcategories?.find(s => s.id === tx.subcategoryId);
+                const { cat, catName, sub, subName } = resolveTxCatAndSub(tx);
                 const acc = accounts.find(a => a.id === tx.accountId);
                 const isSortLater =
                   tx.type === 'expense' &&
@@ -863,9 +1129,19 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                 const isEditingTitle = editingTitleTxId === tx.id;
                 const tagNames: string[] = [];
                 if (tx.tags && tx.tags.length > 0) {
-                  tagNames.push(...tx.tags.filter(t => t !== 'debt_repayment'));
+                  tagNames.push(
+                    ...tx.tags.filter(
+                      tg =>
+                        tg !== 'debt_repayment' &&
+                        tg !== 'repayment_extra' &&
+                        tg !== 'unrecovered_discount'
+                    )
+                  );
                 } else if (tx.occasionGroupId) {
-                  const legacyGrp = tags.find(g => g.id === tx.occasionGroupId);
+                  const refLower = tx.occasionGroupId.trim().toLowerCase();
+                  const legacyGrp = allKnownTags.find(
+                    g => g.id === tx.occasionGroupId || g.name.trim().toLowerCase() === refLower
+                  );
                   if (legacyGrp) tagNames.push(legacyGrp.name);
                 }
 
@@ -884,12 +1160,17 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                       onSelectTransaction(tx);
                     }}
                     className="p-3 flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-800/60 group"
-                    title="Click to view or edit movement"
+                    title={isIt ? 'Tocca per modificare' : 'Click to view or edit movement'}
                   >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div
                         className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: cat?.color || (isSortLater ? '#f59e0b' : '#a1a1aa') }}
+                        style={{
+                          backgroundColor:
+                            cat?.color ||
+                            tx.categorySnapshot?.color ||
+                            (isSortLater ? '#f59e0b' : '#a1a1aa'),
+                        }}
                       />
                       <div className="truncate min-w-0 flex-1">
                         <div className="flex items-center gap-2 min-w-0">
@@ -908,7 +1189,7 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                                 onBlur={() => handleSaveTitleEdit(tx.id)}
                                 onKeyDown={e => handleTitleKeyDown(e, tx.id)}
                                 onClick={e => e.stopPropagation()}
-                                placeholder="Title / Description..."
+                                placeholder={isIt ? 'Titolo / Descrizione...' : 'Title / Description...'}
                                 className="px-2.5 py-1 bg-zinc-50 dark:bg-zinc-800/90 border border-zinc-300 dark:border-zinc-700 focus:border-zinc-950 dark:focus:border-zinc-300 rounded-xl text-xs font-semibold text-zinc-950 dark:text-white focus:outline-none transition-colors w-full min-w-0 shadow-2xs"
                               />
                               <button
@@ -922,8 +1203,8 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                                   handleSaveTitleEdit(tx.id);
                                 }}
                                 className="w-7 h-7 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 flex items-center justify-center shrink-0 transition-colors shadow-2xs cursor-pointer"
-                                title="Save title"
-                                aria-label="Save title"
+                                title={t.common.save}
+                                aria-label={t.common.save}
                               >
                                 <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                               </button>
@@ -931,62 +1212,74 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                           ) : (
                             <span
                               onClick={e => handleStartTitleEdit(e, tx)}
-                              title="Click to edit title"
+                              title={isIt ? 'Clicca per modificare titolo' : 'Click to edit title'}
                               className="font-bold text-zinc-950 dark:text-zinc-100 truncate cursor-text hover:underline decoration-dotted decoration-zinc-400 dark:decoration-zinc-500 rounded px-1 -mx-1 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/80 transition-colors"
                             >
-                              {tx.note || (tx.type === 'expense' ? 'Expense' : 'Income')}
+                              {tx.note || catName}
                             </span>
                           )}
-                          <span
-                            className="text-[10px] text-zinc-400 font-mono shrink-0"
-                            title={tx.date}
-                          >
+                          <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
                             {formatShortDate(tx.date)}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate flex-wrap">
-                          <span
-                            className={`font-medium ${
-                              isSortLater
-                                ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                                : 'text-zinc-700 dark:text-zinc-300'
-                            }`}
-                          >
-                            {cat?.name || (tx.type === 'expense' ? 'Sort Later' : 'Uncategorized')}
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                          <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                            {catName}
+                            {(sub || tx.subcategorySnapshot?.name) && (
+                              <span className="opacity-75"> › {subName}</span>
+                            )}
                           </span>
-                          {sub && (
+                          {tx.subItems && tx.subItems.length > 0 && (
                             <>
-                              <span className="text-zinc-400">›</span>
-                              <span className="text-zinc-800 dark:text-zinc-200 font-medium">{sub.name}</span>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-0.5 font-medium text-zinc-600 dark:text-zinc-300">
+                                <Layers className="w-2.5 h-2.5 shrink-0" />
+                                <span className="tabular-nums">
+                                  {tx.subItems.length}{' '}
+                                  {tx.subItems.length === 1
+                                    ? t.movements.subItemSingular
+                                    : t.movements.subItemPlural}
+                                </span>
+                              </span>
                             </>
                           )}
-                          {acc ? (() => {
-                            const AccIcon = getIcon(acc.icon);
-                            return (
-                              <>
-                                <span>·</span>
-                                <span className="inline-flex items-center gap-1 font-medium text-zinc-700 dark:text-zinc-300">
-                                  <AccIcon className="w-3 h-3 shrink-0" style={{ color: resolveAccountColor(acc, resolvedTheme === 'dark') }} />
-                                  <span>{acc.name}</span>
-                                </span>
-                              </>
-                            );
-                          })() : tx.accountId ? (
+                          {acc ? (
+                            (() => {
+                              const AccIcon = getIcon(acc.icon);
+                              return (
+                                <>
+                                  <span>·</span>
+                                  <span className="inline-flex items-center gap-0.5 font-medium text-zinc-700 dark:text-zinc-300">
+                                    <AccIcon
+                                      className="w-2.5 h-2.5 shrink-0"
+                                      style={{
+                                        color: resolveAccountColor(acc, resolvedTheme === 'dark'),
+                                      }}
+                                    />
+                                    <span>{acc.name}</span>
+                                  </span>
+                                </>
+                              );
+                            })()
+                          ) : tx.accountId ? (
                             <>
                               <span>·</span>
                               <span className="font-medium text-zinc-500 dark:text-zinc-400 italic">
-                                Deleted Account
+                                {tx.fromAccountNameSnapshot ||
+                                  (isIt ? 'Conto eliminato' : 'Deleted Account')}
                               </span>
                             </>
                           ) : null}
                           {tagNames.map(tName => {
-                            const tagObj = tags.find(t => t.name.toLowerCase() === tName.toLowerCase() || t.id === tName);
+                            const tagObj = allKnownTags.find(
+                              tg => tg.name.toLowerCase() === tName.toLowerCase() || tg.id === tName
+                            );
                             return (
                               <React.Fragment key={tName}>
                                 <span>·</span>
-                                <span className="text-indigo-600 dark:text-indigo-400 font-medium flex items-center gap-0.5">
-                                  {tagObj?.emoji ? <span>{tagObj.emoji}</span> : <span>#</span>}
-                                  <span>{tagObj ? tagObj.name : tName}</span>
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-indigo-50/90 dark:bg-indigo-950/45 text-indigo-900 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-800/60 font-semibold">
+                                  <EmojiGlyph emoji={tagObj?.emoji} fallback="🏷️" />
+                                  <span>#{tagObj ? tagObj.name : tName}</span>
                                 </span>
                               </React.Fragment>
                             );
@@ -1006,14 +1299,15 @@ export const CategoryBreakdownSection: React.FC<CategoryBreakdownSectionProps> =
                         {tx.type === 'expense' ? '-' : '+'}
                         {formatCurrency(tx.amount, tx.mainCurrency || mainCurrency)}
                       </span>
-                      {tx.originalCurrency && tx.originalCurrency !== (tx.mainCurrency || mainCurrency) && (
-                        <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums block">
-                          {formatCurrency(tx.originalAmount ?? tx.amount, tx.originalCurrency)}
-                        </span>
-                      )}
+                      {tx.originalCurrency &&
+                        tx.originalCurrency !== (tx.mainCurrency || mainCurrency) && (
+                          <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums block">
+                            {formatCurrency(tx.originalAmount ?? tx.amount, tx.originalCurrency)}
+                          </span>
+                        )}
                       {tx.isRateUnconfirmed && (
                         <span className="text-[9px] font-semibold text-amber-600 dark:text-amber-400 block">
-                          Unconfirmed
+                          {isIt ? 'Tasso non confermato' : 'Unconfirmed'}
                         </span>
                       )}
                     </div>

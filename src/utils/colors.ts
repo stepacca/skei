@@ -37,10 +37,13 @@ export const CANONICAL_CATEGORY_COLORS: Record<string, string> = {
   'cat-lifestyle-fun': '#7c3aed', // Royal Violet
   'cat-travel': '#0891b2', // Teal Cyan
   'cat-sort-later': '#64748b', // Slate Neutral
+  'cat-balance-adjustment': '#0284c7', // Sky Blue (Balance Adjustments)
+  'cat-unrecovered-debt': '#ea580c', // Warm Orange (Repayment Shortfalls)
   'cat-salary': '#10b981', // Bright Emerald
   'cat-freelance': '#0284c7', // Sky Blue
   'cat-investments': '#f59e0b', // Golden Amber
   'cat-other-income': '#8b5cf6', // Royal Violet
+  'cat-repayment-extras': '#0d9488', // Pine Teal (Repayment Round-Ups)
 };
 
 export function resolveCategoryColor(
@@ -91,21 +94,38 @@ export function resolveAccountColor(
   onDarkBackground = false
 ): string {
   if (!account) return onDarkBackground ? '#60a5fa' : '#2563eb';
-  const lowerColor = (account.color || '').trim().toLowerCase();
-  const isLegacyNeutral =
-    !lowerColor ||
+  const rawColor = (account.color || '').trim();
+  const lowerColor = rawColor.toLowerCase();
+  const isHexLike = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(lowerColor);
+
+  let parsed = isHexLike ? hexToHsl(lowerColor) : null;
+  const isNeutralOrTooDark =
+    !parsed ||
+    parsed.s < 14 ||
+    parsed.l < 22 ||
     lowerColor === '#09090b' ||
     lowerColor === '#000000' ||
+    lowerColor === '#000' ||
     lowerColor === '#18181b' ||
     lowerColor === '#111827' ||
     lowerColor === '#27272a' ||
     lowerColor === '#3f3f46';
 
-  let baseHex = account.color;
-  if (isLegacyNeutral || !baseHex) {
+  let baseHex = isHexLike ? rawColor : '';
+  if (!parsed || isNeutralOrTooDark || !baseHex) {
     const lowerName = (account.name || '').toLowerCase();
     if (lowerName.includes('paypal')) {
       baseHex = '#0284c7'; // PayPal Ocean Blue
+    } else if (lowerName.includes('hype')) {
+      baseHex = '#4f46e5'; // Hype Indigo
+    } else if (lowerName.includes('revolut')) {
+      baseHex = '#0891b2'; // Revolut Teal Cyan
+    } else if (
+      lowerName.includes('safe') ||
+      lowerName.includes('vault') ||
+      lowerName.includes('cassaforte')
+    ) {
+      baseHex = '#d97706'; // Safe / Vault Amber
     } else if (account.type && ACCOUNT_TYPE_COLORS[account.type]) {
       baseHex = ACCOUNT_TYPE_COLORS[account.type];
     } else if (account.icon === 'Banknote') {
@@ -119,13 +139,19 @@ export function resolveAccountColor(
     } else {
       baseHex = ACCOUNT_TYPE_COLORS.checking;
     }
+    parsed = hexToHsl(baseHex);
   }
 
+  const { h, s, l } = parsed;
   if (onDarkBackground) {
-    const { h, s, l } = hexToHsl(baseHex);
-    if (l < 60) {
-      return hslToHex(h, Math.min(95, Math.max(s, 72)), 64);
+    if (l < 62) {
+      return hslToHex(h, Math.min(95, Math.max(s, 72)), 66);
     }
+    return baseHex;
+  }
+
+  if (l < 35 || l > 68) {
+    return hslToHex(h, Math.min(92, Math.max(s, 68)), Math.min(54, Math.max(40, l)));
   }
 
   return baseHex;

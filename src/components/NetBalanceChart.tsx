@@ -2,30 +2,11 @@ import React, { useState, useMemo, useRef, useEffect, useLayoutEffect, useId } f
 import { motion, AnimatePresence } from 'motion/react';
 import { TrendingUp, TrendingDown, ChevronDown, LineChart } from 'lucide-react';
 import { useLedger } from '../context/LedgerContext';
-import { APP_DATE_LOCALE } from '../utils/format';
+import { getLocalTodayDateString, round2 } from '../utils/format';
+import { buildNetBalanceSeries, ChartRangeOption } from '../utils/ledgerMath';
+import { TRANSLATIONS } from '../utils/i18n';
 
-export type ChartRange = '1M' | '3M' | '6M' | '1Y' | 'ALL';
-
-interface BalancePoint {
-  key: string;
-  label: string;
-  shortLabel: string;
-  balance: number;
-  bucketDelta: number;
-  txCount: number;
-}
-
-const toLocalDateStr = (d: Date): string => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
-
-const parseLocalDate = (dateStr: string): Date => {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
-};
+export type ChartRange = ChartRangeOption;
 
 /**
  * Fritsch-Carlson monotone cubic interpolation for SVG path generation.
@@ -78,20 +59,36 @@ function buildMonotonePath(coords: Array<{ x: number; y: number }>): string {
   return d;
 }
 
-const RANGE_OPTIONS: Array<{ id: ChartRange; label: string }> = [
-  { id: '1M', label: '1M' },
-  { id: '3M', label: '3M' },
-  { id: '6M', label: '6M' },
-  { id: '1Y', label: '1Y' },
-  { id: 'ALL', label: 'All' },
-];
-
 interface NetBalanceChartProps {
   openSignal?: number;
 }
 
 export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) => {
-  const { accounts, transactions, totalNetWorth, formatEUR, mainCurrencySymbol } = useLedger();
+  const {
+    accounts,
+    transactions,
+    totalNetWorth,
+    includeSharedInTotals,
+    hasSharedAccounts,
+    formatEUR,
+    mainCurrencySymbol,
+    language,
+  } = useLedger();
+
+  const t = TRANSLATIONS[language];
+  const isIt = language === 'it';
+  const dateLocale = isIt ? 'it-IT' : 'en-GB';
+
+  const RANGE_OPTIONS: Array<{ id: ChartRange; label: string }> = useMemo(
+    () => [
+      { id: '1M', label: t.stats.chartRange1M },
+      { id: '3M', label: t.stats.chartRange3M },
+      { id: '6M', label: t.stats.chartRange6M },
+      { id: '1Y', label: t.stats.chartRange1Y },
+      { id: 'ALL', label: t.stats.chartRangeALL },
+    ],
+    [t]
+  );
 
   const [isExpanded, setIsExpanded] = useState(false);
   const [isBodyAnimating, setIsBodyAnimating] = useState(false);
@@ -140,145 +137,30 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
     };
   }, [isExpanded, openSignal]);
 
-  const activeAccounts = useMemo(() => accounts.filter(a => !a.isArchived), [accounts]);
+  const activeAccounts = useMemo(
+    () => accounts.filter(a => !a.isArchived && (includeSharedInTotals || !a.isShared)),
+    [accounts, includeSharedInTotals]
+  );
 
-  // Build chronologically sorted balance series matching LedgerContext.calculatedBalances
-  const series = useMemo<BalancePoint[]>(() => {
-    const activeIds = new Set(activeAccounts.map(a => a.id));
-    const baseInitial = activeAccounts.reduce(
-      (sum, a) => sum + (Number(a.initialBalance) || 0),
-      0
-    );
+  const todayStr = getLocalTodayDateString();
 
-    const txEvents = transactions
-      .filter(tx => Boolean(tx.date))
-      .map(tx => {
-        let delta = 0;
-        if (tx.varianceTag !== 'unrecovered_discount') {
-          const amt = Number(tx.amount) || 0;
-          if (tx.type === 'expense') {
-            if (activeIds.has(tx.accountId)) delta -= amt;
-          } else if (tx.type === 'income') {
-            if (activeIds.has(tx.accountId)) delta += amt;
-          } else if (tx.type === 'transfer') {
-            if (activeIds.has(tx.accountId)) delta -= amt;
-            if (tx.toAccountId && activeIds.has(tx.toAccountId)) {
-              const recv = typeof tx.receivedAmount === 'number' ? tx.receivedAmount : amt;
-              delta += recv;
-            }
-          }
-        }
-        return { date: tx.date, delta };
-      })
-      .sort((a, b) => a.date.localeCompare(b.date));
-
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const todayStr = toLocalDateStr(today);
-    const latestTxDateStr = txEvents.length > 0 ? txEvents[txEvents.length - 1].date : todayStr;
-    const endDateStr = latestTxDateStr > todayStr ? latestTxDateStr : todayStr;
-    const endDate = parseLocalDate(endDateStr);
-
-    const earliestTxDateStr = txEvents.length > 0 ? txEvents[0].date : todayStr;
-
-    let windowStartDate = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
-    if (range === '1M') {
-      windowStartDate.setDate(windowStartDate.getDate() - 29);
-    } else if (range === '3M') {
-      windowStartDate.setMonth(windowStartDate.getMonth() - 3);
-      windowStartDate.setDate(windowStartDate.getDate() + 1);
-    } else if (range === '6M') {
-      windowStartDate.setMonth(windowStartDate.getMonth() - 6);
-      windowStartDate.setDate(windowStartDate.getDate() + 1);
-    } else if (range === '1Y') {
-      windowStartDate.setFullYear(windowStartDate.getFullYear() - 1);
-      windowStartDate.setDate(windowStartDate.getDate() + 1);
-    } else {
-      const earliest = parseLocalDate(earliestTxDateStr);
-      windowStartDate = earliest < endDate ? earliest : new Date(endDate);
-      // Keep at least a 14-day daily window for short histories and guard against extreme multi-decade outlier dates
-      const minSpan = new Date(endDate);
-      minSpan.setDate(minSpan.getDate() - 13);
-      if (windowStartDate > minSpan) windowStartDate = minSpan;
-      const maxSpan = new Date(endDate);
-      maxSpan.setFullYear(maxSpan.getFullYear() - 10);
-      if (windowStartDate < maxSpan) windowStartDate = maxSpan;
-    }
-
-    interface BucketDef {
-      key: string;
-      startStr: string;
-      endStr: string;
-      label: string;
-      shortLabel: string;
-    }
-
-    const buckets: BucketDef[] = [];
-    const spansMultipleYears = windowStartDate.getFullYear() !== endDate.getFullYear();
-
-    const cursor = new Date(
-      windowStartDate.getFullYear(),
-      windowStartDate.getMonth(),
-      windowStartDate.getDate()
-    );
-    while (cursor <= endDate) {
-      const dStr = toLocalDateStr(cursor);
-      buckets.push({
-        key: dStr,
-        startStr: dStr,
-        endStr: dStr,
-        label: cursor.toLocaleDateString(APP_DATE_LOCALE, {
-          weekday: 'short',
-          day: 'numeric',
-          month: 'short',
-          year: 'numeric',
-        }),
-        shortLabel: cursor.toLocaleDateString(APP_DATE_LOCALE, {
-          day: 'numeric',
-          month: 'short',
-          ...(spansMultipleYears ? { year: '2-digit' } : {}),
-        }),
-      });
-      cursor.setDate(cursor.getDate() + 1);
-    }
-
-    if (buckets.length === 0) return [];
-
-    let running = baseInitial;
-    let txIdx = 0;
-    const firstStartStr = buckets[0].startStr;
-
-    while (txIdx < txEvents.length && txEvents[txIdx].date < firstStartStr) {
-      running += txEvents[txIdx].delta;
-      txIdx++;
-    }
-
-    const points: BalancePoint[] = [];
-    for (const b of buckets) {
-      let bucketDelta = 0;
-      let txCount = 0;
-      while (txIdx < txEvents.length && txEvents[txIdx].date <= b.endStr) {
-        bucketDelta += txEvents[txIdx].delta;
-        txCount += 1;
-        txIdx++;
-      }
-      running += bucketDelta;
-      points.push({
-        key: b.key,
-        label: b.label,
-        shortLabel: b.shortLabel,
-        balance: Math.round(running * 100) / 100,
-        bucketDelta: Math.round(bucketDelta * 100) / 100,
-        txCount,
-      });
-    }
-
-    return points;
-  }, [activeAccounts, transactions, range]);
+  // Unified math series anchored to todayStr and aligned to the cent with totalNetWorth
+  const series = useMemo(
+    () =>
+      buildNetBalanceSeries({
+        accounts,
+        transactions,
+        includeSharedInTotals,
+        range,
+        todayStr,
+        dateLocale,
+      }),
+    [accounts, transactions, includeSharedInTotals, range, todayStr, dateLocale]
+  );
 
   const startBalance = series.length > 0 ? series[0].balance - series[0].bucketDelta : totalNetWorth;
   const endBalance = series.length > 0 ? series[series.length - 1].balance : totalNetWorth;
-  const periodChange = Math.round((endBalance - startBalance) * 100) / 100;
+  const periodChange = round2(endBalance - startBalance);
   const periodPct =
     Math.abs(startBalance) > 0.01 ? (periodChange / Math.abs(startBalance)) * 100 : null;
   const isPositiveTrend = periodChange >= 0;
@@ -433,7 +315,6 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
     }
   }, [activePoint, tooltipWidth]);
 
-  // Place tooltip above the plot box ("high end") and flip cleanly left/right of the crosshair so it is always visible
   const tooltipLeftPx = useMemo(() => {
     if (!activeCoord) return 0;
     const plotMidX = padLeft + plotW / 2;
@@ -445,6 +326,8 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
     const maxLeft = Math.max(0, chartSize.width - tooltipWidth);
     return Math.round(Math.max(0, Math.min(maxLeft, rawLeft)));
   }, [activeCoord, chartSize.width, plotW, tooltipWidth]);
+
+  const rangeLabel = RANGE_OPTIONS.find(r => r.id === range)?.label || range;
 
   return (
     <div
@@ -468,13 +351,33 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
             <span className="font-semibold text-zinc-600 dark:text-zinc-300">
-              {activePoint ? activePoint.label : 'Total Net Balance'}
+              {activePoint ? activePoint.label : t.accounts.totalNetBalance}
             </span>
             <span aria-hidden="true">·</span>
             <span className="truncate">
               {activePoint
-                ? `${activePoint.txCount} ${activePoint.txCount === 1 ? 'movement' : 'movements'}`
-                : `All ${activeAccounts.length} ${activeAccounts.length === 1 ? 'account' : 'accounts'}`}
+                ? `${activePoint.txCount} ${
+                    activePoint.txCount === 1
+                      ? t.stats.movementSingular
+                      : t.stats.movementPlural
+                  }`
+                : hasSharedAccounts && !includeSharedInTotals
+                  ? `${activeAccounts.length} ${
+                      activeAccounts.length === 1
+                        ? isIt
+                          ? 'conto personale'
+                          : 'personal account'
+                        : isIt
+                        ? 'conti personali'
+                        : 'personal accounts'
+                    }`
+                  : isIt
+                  ? `Tutti i ${activeAccounts.length} ${
+                      activeAccounts.length === 1 ? 'conto' : 'conti'
+                    }`
+                  : `All ${activeAccounts.length} ${
+                      activeAccounts.length === 1 ? 'account' : 'accounts'
+                    }`}
             </span>
           </div>
 
@@ -502,8 +405,8 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
               {!activePoint && (
                 <span className="text-zinc-400 dark:text-zinc-500 font-normal">
                   {periodPct !== null
-                    ? `(${periodPct >= 0 ? '+' : ''}${periodPct.toFixed(1).replace('.', ',')}%, ${range === 'ALL' ? 'All' : range})`
-                    : `(${range === 'ALL' ? 'All' : range})`}
+                    ? `(${periodPct >= 0 ? '+' : ''}${periodPct.toFixed(1).replace('.', ',')}%, ${rangeLabel})`
+                    : `(${rangeLabel})`}
                 </span>
               )}
             </span>
@@ -512,7 +415,15 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
 
         <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 text-[11px] font-semibold shrink-0 whitespace-nowrap">
           <LineChart className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-          <span className="hidden sm:inline">{isExpanded ? 'Hide chart' : 'Over time'}</span>
+          <span className="hidden sm:inline">
+            {isExpanded
+              ? isIt
+                ? 'Nascondi grafico'
+                : 'Hide chart'
+              : isIt
+              ? 'Nel tempo'
+              : 'Over time'}
+          </span>
           <ChevronDown
             className={`w-3.5 h-3.5 text-zinc-400 transition-transform duration-200 ${
               isExpanded ? 'rotate-180' : ''
@@ -535,7 +446,7 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
             className={isBodyAnimating ? 'overflow-hidden' : 'overflow-visible'}
           >
             <div className="px-3.5 pb-3.5 pt-2.5 sm:px-4 sm:pb-4 border-t border-zinc-100 dark:border-zinc-800 space-y-2.5">
-              {/* Controls: Range + Daily indicator */}
+              {/* Controls: Range + Granularity */}
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-0.5 text-[11px]">
                   {RANGE_OPTIONS.map(opt => {
@@ -561,7 +472,13 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
                 </div>
 
                 <span className="text-[11px] font-mono font-medium text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
-                  Daily
+                  {range === '1Y'
+                    ? isIt
+                      ? 'Settimanale'
+                      : 'Weekly'
+                    : isIt
+                    ? 'Giornaliero'
+                    : 'Daily'}
                 </span>
               </div>
 
@@ -572,7 +489,7 @@ export const NetBalanceChart: React.FC<NetBalanceChartProps> = ({ openSignal }) 
                 data-interactive="true"
                 tabIndex={0}
                 role="img"
-                aria-label={`Net balance over time (daily, ${range})`}
+                aria-label={`${t.stats.netBalanceTrend} (${rangeLabel})`}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={() => {}}

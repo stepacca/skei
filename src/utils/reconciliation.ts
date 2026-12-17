@@ -92,18 +92,22 @@ const daysBetween = (earlierMs: number, laterMs: number): number => {
 export function getAccountCheckupStatus(
   account: Account,
   transactions: Transaction[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  language: 'en' | 'it' = 'en'
 ): AccountCheckupStatus {
+  const isIt = language === 'it';
   const nowMs = now.getTime();
   const reconciledMs = parseIsoOrDate(account.lastReconciledAt);
 
   if (reconciledMs !== null) {
     const daysSince = daysBetween(reconciledMs, nowMs);
     const isOverdue = daysSince >= OVERDUE_DAYS;
-    let label = 'Checked today';
-    if (daysSince === 1) label = 'Checked yesterday';
-    else if (daysSince > 1 && daysSince < OVERDUE_DAYS) label = `Checked ${daysSince}d ago`;
-    else if (isOverdue) label = `Overdue · ${daysSince}d ago`;
+    let label = isIt ? 'Verificato oggi' : 'Checked today';
+    if (daysSince === 1) label = isIt ? 'Verificato ieri' : 'Checked yesterday';
+    else if (daysSince > 1 && daysSince < OVERDUE_DAYS)
+      label = isIt ? `Verificato ${daysSince}g fa` : `Checked ${daysSince}d ago`;
+    else if (isOverdue)
+      label = isIt ? `Scaduto · ${daysSince}g fa` : `Overdue · ${daysSince}d ago`;
 
     return {
       accountId: account.id,
@@ -135,7 +139,7 @@ export function getAccountCheckupStatus(
         daysSince: null,
         isOverdue: true,
         status: 'overdue',
-        label: 'Overdue · 7d+',
+        label: isIt ? 'Scaduto · 7g+' : 'Overdue · 7d+',
       };
     }
   }
@@ -145,15 +149,17 @@ export function getAccountCheckupStatus(
     daysSince: null,
     isOverdue: false,
     status: 'never',
-    label: 'Not checked yet',
+    label: isIt ? 'Mai verificato' : 'Not checked yet',
   };
 }
 
 export function getOverallReconciliationStatus(
   accounts: Account[],
   transactions: Transaction[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  language: 'en' | 'it' = 'en'
 ): OverallReconciliationStatus {
+  const isIt = language === 'it';
   const active = accounts.filter(a => !a.isArchived);
   let checkedCount = 0;
   let overdueCount = 0;
@@ -161,7 +167,7 @@ export function getOverallReconciliationStatus(
   let mostRecentCheckAt: string | null = null;
 
   for (const acc of active) {
-    const st = getAccountCheckupStatus(acc, transactions, now);
+    const st = getAccountCheckupStatus(acc, transactions, now, language);
     if (st.lastReconciledAt) {
       checkedCount++;
       const ms = parseIsoOrDate(st.lastReconciledAt);
@@ -175,25 +181,35 @@ export function getOverallReconciliationStatus(
     }
   }
 
-  let summaryLabel = 'Compare wallet & bank balances';
+  let summaryLabel = isIt ? 'Confronta saldi contanti e banca' : 'Compare wallet & bank balances';
   if (active.length === 0) {
-    summaryLabel = 'Add an account to start checking balances';
+    summaryLabel = isIt
+      ? 'Aggiungi un conto per iniziare a verificare i saldi'
+      : 'Add an account to start checking balances';
   } else if (overdueCount > 0) {
     summaryLabel =
       overdueCount === 1
-        ? '1 account overdue (7d+)'
+        ? isIt
+          ? '1 conto da verificare (7g+)'
+          : '1 account overdue (7d+)'
+        : isIt
+        ? `${overdueCount} conti da verificare (7g+)`
         : `${overdueCount} accounts overdue (7d+)`;
   } else if (mostRecentMs !== null) {
     const daysAgo = daysBetween(mostRecentMs, now.getTime());
     if (daysAgo === 0) {
-      summaryLabel = 'All checked accounts up to date today';
+      summaryLabel = isIt
+        ? 'Tutti i conti verificati aggiornati ad oggi'
+        : 'All checked accounts up to date today';
     } else if (daysAgo === 1) {
-      summaryLabel = 'Last balance check yesterday';
+      summaryLabel = isIt ? 'Ultima verifica saldo ieri' : 'Last balance check yesterday';
     } else {
-      summaryLabel = `Last balance check ${daysAgo} days ago`;
+      summaryLabel = isIt
+        ? `Ultima verifica saldo ${daysAgo} giorni fa`
+        : `Last balance check ${daysAgo} days ago`;
     }
   } else {
-    summaryLabel = 'No balance check recorded yet';
+    summaryLabel = isIt ? 'Nessuna verifica saldo ancora registrata' : 'No balance check recorded yet';
   }
 
   return {
@@ -214,6 +230,7 @@ export function findDiscrepancyClues(params: {
   siblingDiscrepancies?: Record<string, number>;
   formatMoney: (amount: number) => string;
   now?: Date;
+  language?: 'en' | 'it';
 }): DiscrepancyClue[] {
   const {
     targetAccount,
@@ -223,7 +240,9 @@ export function findDiscrepancyClues(params: {
     siblingDiscrepancies = {},
     formatMoney,
     now = new Date(),
+    language = 'en',
   } = params;
+  const isIt = language === 'it';
 
   const absGap = Math.abs(round2(discrepancy));
   if (absGap < 0.01) return [];
@@ -287,15 +306,17 @@ export function findDiscrepancyClues(params: {
           id: `mirror-xfr-out-${sib.id}`,
           category: 'mirror_transfer',
           confidence: 'high',
-          title: `Missing transfer to ${sib.name}?`,
-          subtitle: `${sib.name} was +${formatMoney(sibDiff)} over while ${targetAccount.name} is -${formatMoney(absGap)} short.`,
+          title: isIt ? `Trasferimento mancante verso ${sib.name}?` : `Missing transfer to ${sib.name}?`,
+          subtitle: isIt
+            ? `${sib.name} ha +${formatMoney(sibDiff)} in più mentre ${targetAccount.name} ha -${formatMoney(absGap)} in meno.`
+            : `${sib.name} was +${formatMoney(sibDiff)} over while ${targetAccount.name} is -${formatMoney(absGap)} short.`,
           impactAmount: transferAmt,
           fix: {
             kind: 'create_transfer',
             fromAccountId: targetAccount.id,
             toAccountId: sib.id,
             amount: transferAmt,
-            buttonLabel: `Log transfer → ${sib.name}`,
+            buttonLabel: isIt ? `Registra trasferimento → ${sib.name}` : `Log transfer → ${sib.name}`,
           },
         });
       } else if (discrepancy > 0 && sibDiff < 0) {
@@ -304,15 +325,17 @@ export function findDiscrepancyClues(params: {
           id: `mirror-xfr-in-${sib.id}`,
           category: 'mirror_transfer',
           confidence: 'high',
-          title: `Missing transfer from ${sib.name}?`,
-          subtitle: `${sib.name} was -${formatMoney(Math.abs(sibDiff))} short while ${targetAccount.name} is +${formatMoney(absGap)} over.`,
+          title: isIt ? `Trasferimento mancante da ${sib.name}?` : `Missing transfer from ${sib.name}?`,
+          subtitle: isIt
+            ? `${sib.name} ha -${formatMoney(Math.abs(sibDiff))} in meno mentre ${targetAccount.name} ha +${formatMoney(absGap)} in più.`
+            : `${sib.name} was -${formatMoney(Math.abs(sibDiff))} short while ${targetAccount.name} is +${formatMoney(absGap)} over.`,
           impactAmount: transferAmt,
           fix: {
             kind: 'create_transfer',
             fromAccountId: sib.id,
             toAccountId: targetAccount.id,
             amount: transferAmt,
-            buttonLabel: `Log transfer from ${sib.name}`,
+            buttonLabel: isIt ? `Registra trasferimento da ${sib.name}` : `Log transfer from ${sib.name}`,
           },
         });
       }
@@ -340,8 +363,12 @@ export function findDiscrepancyClues(params: {
           id: `swap-exp-in-${tx.id}`,
           category: hasMirror ? 'mirror_swap' : 'account_swap',
           confidence: hasMirror ? 'high' : 'medium',
-          title: `Paid "${tx.note || 'Expense'}" with ${targetAccount.name} instead?`,
-          subtitle: `${tx.date} · Currently on ${txAccount.name} (${formatMoney(amt)})${hasMirror ? ` · Matches ${txAccount.name}'s +${formatMoney(sibDiff!)} surplus` : ''}`,
+          title: isIt
+            ? `Hai pagato "${tx.note || 'Uscita'}" con ${targetAccount.name}?`
+            : `Paid "${tx.note || 'Expense'}" with ${targetAccount.name} instead?`,
+          subtitle: isIt
+            ? `${tx.date} · Attualmente su ${txAccount.name} (${formatMoney(amt)})${hasMirror ? ` · Corrisponde a +${formatMoney(sibDiff!)} su ${txAccount.name}` : ''}`
+            : `${tx.date} · Currently on ${txAccount.name} (${formatMoney(amt)})${hasMirror ? ` · Matches ${txAccount.name}'s +${formatMoney(sibDiff!)} surplus` : ''}`,
           impactAmount: amt,
           primaryTx: tx,
           fix: {
@@ -349,7 +376,7 @@ export function findDiscrepancyClues(params: {
             transactionId: tx.id,
             fromAccountId: tx.accountId,
             toAccountId: targetAccount.id,
-            buttonLabel: `Move to ${targetAccount.name}`,
+            buttonLabel: isIt ? `Sposta su ${targetAccount.name}` : `Move to ${targetAccount.name}`,
           },
         });
       }
@@ -364,8 +391,12 @@ export function findDiscrepancyClues(params: {
             id: `swap-inc-out-${tx.id}`,
             category: hasMirror ? 'mirror_swap' : 'account_swap',
             confidence: hasMirror ? 'high' : 'low',
-            title: `Was "${tx.note || 'Income'}" received in ${destSib.name}?`,
-            subtitle: `${tx.date} · Currently on ${targetAccount.name} (${formatMoney(amt)})`,
+            title: isIt
+              ? `"${tx.note || 'Entrata'}" è stata ricevuta su ${destSib.name}?`
+              : `Was "${tx.note || 'Income'}" received in ${destSib.name}?`,
+            subtitle: isIt
+              ? `${tx.date} · Attualmente su ${targetAccount.name} (${formatMoney(amt)})`
+              : `${tx.date} · Currently on ${targetAccount.name} (${formatMoney(amt)})`,
             impactAmount: amt,
             primaryTx: tx,
             fix: {
@@ -373,7 +404,7 @@ export function findDiscrepancyClues(params: {
               transactionId: tx.id,
               fromAccountId: targetAccount.id,
               toAccountId: destSib.id,
-              buttonLabel: `Move to ${destSib.name}`,
+              buttonLabel: isIt ? `Sposta su ${destSib.name}` : `Move to ${destSib.name}`,
             },
           });
         }
@@ -390,8 +421,12 @@ export function findDiscrepancyClues(params: {
             id: `swap-exp-out-${tx.id}`,
             category: hasMirror ? 'mirror_swap' : 'account_swap',
             confidence: hasMirror ? 'high' : 'medium',
-            title: `Paid "${tx.note || 'Expense'}" with ${destSib.name} instead?`,
-            subtitle: `${tx.date} · Currently on ${targetAccount.name} (${formatMoney(amt)})${hasMirror ? ` · Matches ${destSib.name}'s -${formatMoney(Math.abs(sibDiff!))} shortfall` : ''}`,
+            title: isIt
+              ? `Hai pagato "${tx.note || 'Uscita'}" con ${destSib.name}?`
+              : `Paid "${tx.note || 'Expense'}" with ${destSib.name} instead?`,
+            subtitle: isIt
+              ? `${tx.date} · Attualmente su ${targetAccount.name} (${formatMoney(amt)})${hasMirror ? ` · Corrisponde a -${formatMoney(Math.abs(sibDiff!))} su ${destSib.name}` : ''}`
+              : `${tx.date} · Currently on ${targetAccount.name} (${formatMoney(amt)})${hasMirror ? ` · Matches ${destSib.name}'s -${formatMoney(Math.abs(sibDiff!))} shortfall` : ''}`,
             impactAmount: amt,
             primaryTx: tx,
             fix: {
@@ -399,7 +434,7 @@ export function findDiscrepancyClues(params: {
               transactionId: tx.id,
               fromAccountId: targetAccount.id,
               toAccountId: destSib.id,
-              buttonLabel: `Move to ${destSib.name}`,
+              buttonLabel: isIt ? `Sposta su ${destSib.name}` : `Move to ${destSib.name}`,
             },
           });
         }
@@ -413,8 +448,12 @@ export function findDiscrepancyClues(params: {
           id: `swap-inc-in-${tx.id}`,
           category: hasMirror ? 'mirror_swap' : 'account_swap',
           confidence: hasMirror ? 'high' : 'medium',
-          title: `Was "${tx.note || 'Income'}" received in ${targetAccount.name}?`,
-          subtitle: `${tx.date} · Currently on ${txAccount.name} (${formatMoney(amt)})`,
+          title: isIt
+            ? `"${tx.note || 'Entrata'}" è stata ricevuta su ${targetAccount.name}?`
+            : `Was "${tx.note || 'Income'}" received in ${targetAccount.name}?`,
+          subtitle: isIt
+            ? `${tx.date} · Attualmente su ${txAccount.name} (${formatMoney(amt)})`
+            : `${tx.date} · Currently on ${txAccount.name} (${formatMoney(amt)})`,
           impactAmount: amt,
           primaryTx: tx,
           fix: {
@@ -422,7 +461,7 @@ export function findDiscrepancyClues(params: {
             transactionId: tx.id,
             fromAccountId: tx.accountId,
             toAccountId: targetAccount.id,
-            buttonLabel: `Move to ${targetAccount.name}`,
+            buttonLabel: isIt ? `Sposta su ${targetAccount.name}` : `Move to ${targetAccount.name}`,
           },
         });
       }
@@ -443,14 +482,14 @@ export function findDiscrepancyClues(params: {
           id: `flip-xfr-${tx.id}`,
           category: 'flip_transfer',
           confidence: 'high',
-          title: `Transfer direction reversed?`,
-          subtitle: `${tx.date} · ${targetAccount.name} → ${other?.name || 'Account'} (${formatMoney(tx.amount)})`,
+          title: isIt ? 'Direzione trasferimento invertita?' : 'Transfer direction reversed?',
+          subtitle: `${tx.date} · ${targetAccount.name} → ${other?.name || (isIt ? 'Conto' : 'Account')} (${formatMoney(tx.amount)})`,
           impactAmount: tx.amount + recv,
           primaryTx: tx,
           fix: {
             kind: 'flip_transfer',
             transactionId: tx.id,
-            buttonLabel: 'Flip Direction',
+            buttonLabel: isIt ? 'Inverti Direzione' : 'Flip Direction',
           },
         });
       }
@@ -461,14 +500,14 @@ export function findDiscrepancyClues(params: {
           id: `flip-xfr-${tx.id}`,
           category: 'flip_transfer',
           confidence: 'high',
-          title: `Transfer direction reversed?`,
-          subtitle: `${tx.date} · ${other?.name || 'Account'} → ${targetAccount.name} (${formatMoney(tx.amount)})`,
+          title: isIt ? 'Direzione trasferimento invertita?' : 'Transfer direction reversed?',
+          subtitle: `${tx.date} · ${other?.name || (isIt ? 'Conto' : 'Account')} → ${targetAccount.name} (${formatMoney(tx.amount)})`,
           impactAmount: tx.amount + recv,
           primaryTx: tx,
           fix: {
             kind: 'flip_transfer',
             transactionId: tx.id,
-            buttonLabel: 'Flip Direction',
+            buttonLabel: isIt ? 'Inverti Direzione' : 'Flip Direction',
           },
         });
       }
@@ -511,15 +550,17 @@ export function findDiscrepancyClues(params: {
         id: `dup-${a.id}`,
         category: 'duplicate_tx',
         confidence: 'high',
-        title: `Possible duplicate "${a.note || a.type}"`,
-        subtitle: `${a.date} & ${dupPartner.date} · Logged twice for ${formatMoney(aAmt)}`,
+        title: isIt ? `Possibile duplicato "${a.note || a.type}"` : `Possible duplicate "${a.note || a.type}"`,
+        subtitle: isIt
+          ? `${a.date} & ${dupPartner.date} · Registrato due volte per ${formatMoney(aAmt)}`
+          : `${a.date} & ${dupPartner.date} · Logged twice for ${formatMoney(aAmt)}`,
         impactAmount: aAmt,
         primaryTx: a,
         secondaryTx: dupPartner,
         fix: {
           kind: 'delete_duplicate',
           transactionId: a.id,
-          buttonLabel: 'Delete Duplicate',
+          buttonLabel: isIt ? 'Elimina Duplicato' : 'Delete Duplicate',
         },
       });
     }
@@ -547,20 +588,22 @@ export function findDiscrepancyClues(params: {
         if (Math.abs(sum - absGap) <= 0.05) {
           const tx1 = candidates[i];
           const tx2 = candidates[j];
-          const acc1 = accountMap.get(tx1.accountId)?.name || 'Account';
+          const acc1 = accountMap.get(tx1.accountId)?.name || (isIt ? 'Conto' : 'Account');
           pushClue({
             id: `pair-${tx1.id}-${tx2.id}`,
             category: 'pair_match',
             confidence: 'low',
-            title: `Two movements sum to ${formatMoney(sum)}`,
-            subtitle: `"${tx1.note || 'Expense'}" (${formatMoney(tx1.amount)}) + "${tx2.note || 'Expense'}" (${formatMoney(tx2.amount)}) on ${acc1}`,
+            title: isIt ? `Due movimenti sommano a ${formatMoney(sum)}` : `Two movements sum to ${formatMoney(sum)}`,
+            subtitle: isIt
+              ? `"${tx1.note || 'Uscita'}" (${formatMoney(tx1.amount)}) + "${tx2.note || 'Uscita'}" (${formatMoney(tx2.amount)}) su ${acc1}`
+              : `"${tx1.note || 'Expense'}" (${formatMoney(tx1.amount)}) + "${tx2.note || 'Expense'}" (${formatMoney(tx2.amount)}) on ${acc1}`,
             impactAmount: sum,
             primaryTx: tx1,
             secondaryTx: tx2,
             fix: {
               kind: 'edit_transaction',
               transactionId: tx1.id,
-              buttonLabel: 'Inspect Entry',
+              buttonLabel: isIt ? 'Ispeziona' : 'Inspect Entry',
             },
           });
           break outer;
@@ -578,14 +621,16 @@ export function findDiscrepancyClues(params: {
       id: `fx-${tx.id}`,
       category: 'unconfirmed_fx',
       confidence: 'medium',
-      title: `Unconfirmed FX rate on "${tx.note || 'Movement'}"`,
-      subtitle: `${tx.date} · Estimated ${formatMoney(tx.amount)}${tx.originalAmount && tx.originalCurrency ? ` (${tx.originalAmount} ${tx.originalCurrency})` : ''}`,
+      title: isIt
+        ? `Cambio non confermato su "${tx.note || 'Movimento'}"`
+        : `Unconfirmed FX rate on "${tx.note || 'Movement'}"`,
+      subtitle: `${tx.date} · ${isIt ? 'Stimato' : 'Estimated'} ${formatMoney(tx.amount)}${tx.originalAmount && tx.originalCurrency ? ` (${tx.originalAmount} ${tx.originalCurrency})` : ''}`,
       impactAmount: tx.amount,
       primaryTx: tx,
       fix: {
         kind: 'edit_transaction',
         transactionId: tx.id,
-        buttonLabel: 'Confirm Rate',
+        buttonLabel: isIt ? 'Conferma Cambio' : 'Confirm Rate',
       },
     });
   }
@@ -595,3 +640,145 @@ export function findDiscrepancyClues(params: {
     .sort((a, b) => weight[b.confidence] - weight[a.confidence])
     .slice(0, 6);
 }
+
+export interface AdaptiveLookbackWindow {
+  days: number;
+  reason: string;
+}
+
+/**
+ * Picks a context-aware lookback window (7–30 days) for the AI Detective
+ * based on when the checked accounts were last reconciled.
+ */
+export function computeDetectiveLookbackWindow(
+  checkedAccounts: Account[],
+  now: Date = new Date(),
+  language: 'en' | 'it' = 'en'
+): AdaptiveLookbackWindow {
+  const isIt = language === 'it';
+  const nowMs = now.getTime();
+  const daysSinceChecks = checkedAccounts
+    .map(acc => parseIsoOrDate(acc.lastReconciledAt))
+    .filter((ms): ms is number => ms !== null)
+    .map(ms => daysBetween(ms, nowMs));
+
+  if (daysSinceChecks.length === 0) {
+    return {
+      days: 14,
+      reason: isIt ? 'Ultimi 14 giorni (nessuna verifica precedente)' : 'Last 14 days (no previous check recorded)',
+    };
+  }
+
+  const maxDaysSince = Math.max(...daysSinceChecks);
+  if (maxDaysSince <= 5) {
+    return {
+      days: 7,
+      reason: isIt ? 'Ultimi 7 giorni (verifica recente)' : 'Last 7 days (recent check)',
+    };
+  }
+
+  const clampedDays = Math.min(30, Math.max(7, maxDaysSince + 2));
+  return {
+    days: clampedDays,
+    reason: isIt
+      ? `Ultimi ${clampedDays} giorni (dall’ultima verifica)`
+      : `Last ${clampedDays} days (since your last check)`,
+  };
+}
+
+export interface CrossAccountClueEntry {
+  clue: DiscrepancyClue;
+  primaryAccountId: string;
+  primaryAccountName: string;
+}
+
+/**
+ * Runs discrepancy clue detection across all mismatched accounts using the
+ * complete sibling discrepancy map, then deduplicates symmetric mirror clues.
+ */
+export function findCrossAccountDiscrepancyClues(params: {
+  accounts: Account[];
+  discrepanciesByAccountId: Record<string, number>;
+  transactions: Transaction[];
+  formatMoney: (amount: number) => string;
+  now?: Date;
+  language?: 'en' | 'it';
+}): CrossAccountClueEntry[] {
+  const {
+    accounts,
+    discrepanciesByAccountId,
+    transactions,
+    formatMoney,
+    now = new Date(),
+    language = 'en',
+  } = params;
+
+  const activeAccounts = accounts.filter(a => !a.isArchived);
+  const rawEntries: Array<CrossAccountClueEntry & { targetGap: number }> = [];
+
+  for (const acc of activeAccounts) {
+    const gap = discrepanciesByAccountId[acc.id];
+    if (typeof gap !== 'number' || Math.abs(gap) < 0.01) continue;
+    const accClues = findDiscrepancyClues({
+      targetAccount: acc,
+      discrepancy: gap,
+      accounts,
+      transactions,
+      siblingDiscrepancies: discrepanciesByAccountId,
+      formatMoney,
+      now,
+      language,
+    });
+    for (const clue of accClues) {
+      rawEntries.push({
+        clue,
+        primaryAccountId: acc.id,
+        primaryAccountName: acc.name,
+        targetGap: gap,
+      });
+    }
+  }
+
+  const deduped: CrossAccountClueEntry[] = [];
+  const seenSignatures = new Set<string>();
+
+  for (const entry of rawEntries) {
+    const { fix, category, primaryTx, secondaryTx } = entry.clue;
+    let sig: string;
+
+    if (fix.kind === 'create_transfer') {
+      const pair = [fix.fromAccountId, fix.toAccountId].sort().join(':');
+      sig = `xfr:${pair}:${fix.amount.toFixed(2)}`;
+    } else if (fix.kind === 'move_tx_account') {
+      sig = `move:${fix.transactionId}:${fix.toAccountId}`;
+    } else if (fix.kind === 'flip_transfer') {
+      sig = `flip:${fix.transactionId}`;
+    } else if (fix.kind === 'delete_duplicate') {
+      const pair = [primaryTx?.id || fix.transactionId, secondaryTx?.id || ''].sort().join(':');
+      sig = `dup:${pair}`;
+    } else if (category === 'pair_match' && primaryTx && secondaryTx) {
+      const pair = [primaryTx.id, secondaryTx.id].sort().join(':');
+      sig = `pair:${pair}`;
+    } else {
+      sig = `${category}:${fix.kind}:${'transactionId' in fix ? fix.transactionId : entry.clue.id}`;
+    }
+
+    if (seenSignatures.has(sig)) continue;
+    seenSignatures.add(sig);
+    deduped.push({
+      clue: entry.clue,
+      primaryAccountId: entry.primaryAccountId,
+      primaryAccountName: entry.primaryAccountName,
+    });
+  }
+
+  const weight: Record<ClueConfidence, number> = { high: 3, medium: 2, low: 1 };
+  return deduped
+    .sort((a, b) => {
+      const wDiff = weight[b.clue.confidence] - weight[a.clue.confidence];
+      if (wDiff !== 0) return wDiff;
+      return b.clue.impactAmount - a.clue.impactAmount;
+    })
+    .slice(0, 10);
+}
+

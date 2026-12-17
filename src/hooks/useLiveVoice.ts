@@ -1,4 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { refreshAuthToken } from '../lib/firebase';
+import { publishAIUsageUpdate, type AIUsageSnapshot } from './useAIUsage';
 import {
   buildLedgerContextSnapshot,
   executeLedgerToolCall,
@@ -8,12 +10,38 @@ import {
 
 export type VoiceSessionState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
 
+const SILENCE_DISCONNECT_MS = 30_000;
+const MAX_VOICE_DURATION_MS = 5 * 60 * 1000;
+const SPEECH_RMS_THRESHOLD = 0.018;
+const BARGE_IN_RMS_THRESHOLD = 0.035;
+
 interface UseLiveVoiceOptions {
   ledger: LedgerToolBridge;
   onInputTranscript: (chunk: string, isFinal: boolean) => void;
   onOutputTranscript: (chunk: string, isFinal: boolean) => void;
   onActionCard: (card: AIActionCard) => void;
   onError: (message: string) => void;
+  onNotice?: (message: string) => void;
+  onVoiceEnded?: () => void;
+}
+
+function downsampleTo16k(input: Float32Array, sourceRate: number): Float32Array {
+  if (!sourceRate || sourceRate === 16000) return input;
+  const ratio = sourceRate / 16000;
+  const outputLength = Math.max(1, Math.floor(input.length / ratio));
+  const output = new Float32Array(outputLength);
+  for (let i = 0; i < outputLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += input[j];
+      count++;
+    }
+    output[i] = count > 0 ? sum / count : input[Math.min(start, input.length - 1)] || 0;
+  }
+  return output;
 }
 
 function float32ToInt16Base64(float32: Float32Array): string {
@@ -38,13 +66,14 @@ function base64ToInt16Array(base64: string): Int16Array {
   for (let i = 0; i < len; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new Int16Array(bytes.buffer);
+  return new Int16Array(bytes.buffer, 0, Math.floor(bytes.byteLength / 2));
 }
 
 export function useLiveVoice(options: UseLiveVoiceOptions) {
   const [voiceState, setVoiceState] = useState<VoiceSessionState>('idle');
   const [isMuted, setIsMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [voiceSecondsElapsed, setVoiceSecondsElapsed] = useState(0);
 
   const ledgerRef = useRef(options.ledger);
   const callbacksRef = useRef(options);
@@ -68,10 +97,20 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
   const nextStartTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const stateRef = useRef<VoiceSessionState>('idle');
+  const sessionStartAtRef = useRef<number>(0);
+  const lastSpeechAtRef = useRef<number>(0);
+  const timerIntervalRef = useRef<number | null>(null);
 
   const updateState = useCallback((next: VoiceSessionState) => {
     stateRef.current = next;
     setVoiceState(next);
+  }, []);
+
+  const clearTimers = useCallback(() => {
+    if (timerIntervalRef.current !== null) {
+      window.clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
   }, []);
 
   const stopQueuedOutput = useCallback(() => {
@@ -118,10 +157,12 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
 
       activeSourcesRef.current.add(bufferSource);
       updateState('speaking');
+      lastSpeechAtRef.current = Date.now();
 
       bufferSource.onended = () => {
         activeSourcesRef.current.delete(bufferSource);
         if (activeSourcesRef.current.size === 0 && stateRef.current === 'speaking') {
+          lastSpeechAtRef.current = Date.now();
           updateState('listening');
         }
       };
@@ -132,6 +173,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
   );
 
   const stopSession = useCallback(() => {
+    const hadStarted = sessionStartAtRef.current > 0;
+    clearTimers();
     stopQueuedOutput();
 
     if (processorRef.current) {
@@ -184,10 +227,24 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
       wsRef.current = null;
     }
 
+    if (hadStarted) {
+      callbacksRef.current.onInputTranscript('', true);
+      callbacksRef.current.onOutputTranscript('', true);
+    }
+
+    sessionStartAtRef.current = 0;
+    lastSpeechAtRef.current = 0;
+    setVoiceSecondsElapsed(0);
     setMicLevel(0);
     setIsMuted(false);
     updateState('idle');
-  }, [stopQueuedOutput, updateState]);
+
+    if (hadStarted) {
+      window.setTimeout(() => {
+        callbacksRef.current.onVoiceEnded?.();
+      }, 350);
+    }
+  }, [clearTimers, stopQueuedOutput, updateState]);
 
   const startSession = useCallback(async () => {
     if (stateRef.current !== 'idle' && stateRef.current !== 'error') {
@@ -201,19 +258,29 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
     }
 
     updateState('connecting');
+    setVoiceSecondsElapsed(0);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      const [stream, idToken] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        }),
+        refreshAuthToken().catch(() => null),
+      ]);
       streamRef.current = stream;
 
       const inputCtx = new AudioContext({ sampleRate: 16000 });
       const outputCtx = new AudioContext({ sampleRate: 24000 });
+      if (inputCtx.state === 'suspended') {
+        void inputCtx.resume().catch(() => undefined);
+      }
+      if (outputCtx.state === 'suspended') {
+        void outputCtx.resume().catch(() => undefined);
+      }
       inputCtxRef.current = inputCtx;
       outputCtxRef.current = outputCtx;
       nextStartTimeRef.current = outputCtx.currentTime;
@@ -227,6 +294,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
         ws.send(
           JSON.stringify({
             type: 'init',
+            idToken: idToken || undefined,
             ledgerContext: snapshot,
           })
         );
@@ -238,6 +306,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
           data?: string;
           text?: string;
           message?: string;
+          usage?: AIUsageSnapshot;
           calls?: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
         };
         try {
@@ -247,7 +316,35 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
         }
 
         if (msg.type === 'ready') {
+          const now = Date.now();
+          sessionStartAtRef.current = now;
+          lastSpeechAtRef.current = now;
+          setVoiceSecondsElapsed(0);
           updateState('listening');
+
+          clearTimers();
+          timerIntervalRef.current = window.setInterval(() => {
+            if (stateRef.current === 'idle' || stateRef.current === 'error') return;
+            const currentMs = Date.now();
+            const elapsedMs = currentMs - sessionStartAtRef.current;
+            setVoiceSecondsElapsed(Math.max(0, Math.floor(elapsedMs / 1000)));
+
+            if (elapsedMs >= MAX_VOICE_DURATION_MS) {
+              stopSession();
+              callbacksRef.current.onNotice?.('Voice session ended after 5 minutes.');
+              return;
+            }
+
+            if (
+              stateRef.current !== 'speaking' &&
+              currentMs - lastSpeechAtRef.current >= SILENCE_DISCONNECT_MS
+            ) {
+              stopSession();
+              callbacksRef.current.onNotice?.(
+                'Voice disconnected after 30 seconds without speech.'
+              );
+            }
+          }, 500);
 
           // Start mic PCM capture once Gemini Live session is ready
           const source = inputCtx.createMediaStreamSource(stream);
@@ -272,9 +369,17 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
             const rms = Math.sqrt(sumSq / channel.length);
             setMicLevel(Math.min(1, rms * 6));
 
+            const threshold =
+              stateRef.current === 'speaking' ? BARGE_IN_RMS_THRESHOLD : SPEECH_RMS_THRESHOLD;
+            const hasSpeech = rms > threshold;
+            if (hasSpeech) {
+              lastSpeechAtRef.current = Date.now();
+            }
+
             if (ws.readyState === WebSocket.OPEN) {
-              const base64 = float32ToInt16Base64(channel);
-              ws.send(JSON.stringify({ type: 'audio', audio: base64 }));
+              const resampled = downsampleTo16k(channel, inputCtx.sampleRate);
+              const base64 = float32ToInt16Base64(resampled);
+              ws.send(JSON.stringify({ type: 'audio', audio: base64, hasSpeech }));
             }
           };
 
@@ -285,15 +390,20 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
           playPcmChunk(msg.data);
         } else if (msg.type === 'interrupted') {
           stopQueuedOutput();
+          lastSpeechAtRef.current = Date.now();
           updateState('listening');
         } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
+          lastSpeechAtRef.current = Date.now();
           callbacksRef.current.onInputTranscript(msg.text, false);
         } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
+          lastSpeechAtRef.current = Date.now();
           callbacksRef.current.onOutputTranscript(msg.text, false);
         } else if (msg.type === 'turnComplete') {
+          lastSpeechAtRef.current = Date.now();
           callbacksRef.current.onInputTranscript('', true);
           callbacksRef.current.onOutputTranscript('', true);
         } else if (msg.type === 'toolCall' && Array.isArray(msg.calls)) {
+          lastSpeechAtRef.current = Date.now();
           const responses = [];
           for (const call of msg.calls) {
             const executed = await executeLedgerToolCall(call, ledgerRef.current);
@@ -309,6 +419,11 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'toolResponse', responses }));
           }
+        } else if (msg.type === 'usage' && msg.usage) {
+          publishAIUsageUpdate(msg.usage);
+        } else if (msg.type === 'autoDisconnect') {
+          callbacksRef.current.onNotice?.(msg.message || 'Voice session ended.');
+          stopSession();
         } else if (msg.type === 'error') {
           callbacksRef.current.onError(msg.message || 'Voice connection error.');
           stopSession();
@@ -340,7 +455,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
       stopSession();
       updateState('error');
     }
-  }, [playPcmChunk, stopQueuedOutput, stopSession, updateState]);
+  }, [clearTimers, playPcmChunk, stopQueuedOutput, stopSession, updateState]);
 
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => !prev);
@@ -356,6 +471,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
     voiceState,
     isMuted,
     micLevel,
+    voiceSecondsElapsed,
     startSession,
     stopSession,
     toggleMute,

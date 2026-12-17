@@ -1,14 +1,21 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import { useLedger } from '../context/LedgerContext';
 import { RecurringMovement, RecurrenceFrequency, TransactionType } from '../types';
-import { formatDate, parseDate, formatFrequencyLabel, computeNextDueDate } from '../utils/recurring';
+import { formatDate, parseDate, formatFrequencyLabel } from '../utils/recurring';
 import { getIcon } from '../utils/icons';
 import { resolveAccountColor } from '../utils/colors';
 import { useTheme } from '../context/ThemeContext';
-import { parseItalianNumber, normalizeDecimalInput, numberToInputString } from '../utils/format';
+import { parseItalianNumber, normalizeDecimalInput, numberToInputString, roundDecimalString, round2 } from '../utils/format';
+import {
+  TRANSLATIONS,
+  getLocalizedCategoryGroupName,
+  getLocalizedCategoryName,
+  getLocalizedSubcategoryName,
+  getLocalizedAccountTypeLabel,
+} from '../utils/i18n';
 import { CustomSelect } from './CustomSelect';
+import { ResponsiveSheet } from './ResponsiveSheet';
 import {
   X,
   Repeat,
@@ -22,16 +29,20 @@ import {
   Clock,
 } from 'lucide-react';
 
-interface RecurringManageModalProps {
-  isOpen: boolean;
+export interface RecurringManageContentProps {
   onClose: () => void;
   editingRule?: RecurringMovement | null;
+  hideHeader?: boolean;
 }
 
-export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
-  isOpen,
+interface RecurringManageModalProps extends RecurringManageContentProps {
+  isOpen: boolean;
+}
+
+export const RecurringManageContent: React.FC<RecurringManageContentProps> = ({
   onClose,
   editingRule,
+  hideHeader = false,
 }) => {
   const { resolvedTheme } = useTheme();
   const {
@@ -42,7 +53,10 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
     mainCurrencySymbol,
     addRecurringMovement,
     updateRecurringMovement,
+    language,
   } = useLedger();
+  const isIt = language === 'it';
+  const validationT = TRANSLATIONS[language].validation;
 
   const todayStr = useMemo(() => formatDate(new Date()), []);
 
@@ -65,10 +79,8 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
   const [isActive, setIsActive] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Initialize or reset form on open or when editingRule changes
+  // Initialize or reset form when editingRule changes
   useEffect(() => {
-    if (!isOpen) return;
-
     if (editingRule) {
       setType(editingRule.type);
       setAmount(editingRule.amount ? numberToInputString(editingRule.amount, true) : '');
@@ -78,7 +90,14 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
       setToAccountId(editingRule.toAccountId || '');
       setCategoryId(editingRule.categoryId || '');
       setSubcategoryId(editingRule.subcategoryId || '');
-      setOccasionGroupId(editingRule.occasionGroupId || '');
+      const resolvedTagId = editingRule.occasionGroupId
+        ? tags.find(
+            tg =>
+              tg.id === editingRule.occasionGroupId ||
+              tg.name.trim().toLowerCase() === editingRule.occasionGroupId!.trim().toLowerCase()
+          )?.id || editingRule.occasionGroupId
+        : '';
+      setOccasionGroupId(resolvedTagId);
       setFrequency(editingRule.frequency || 'monthly');
       setIntervalVal(editingRule.interval || 1);
       setDayOfMonth(editingRule.dayOfMonth || (editingRule.startDate ? parseDate(editingRule.startDate).getDate() : 1));
@@ -111,7 +130,7 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
       setIsActive(true);
     }
     setError(null);
-  }, [isOpen, editingRule, accounts, todayStr]);
+  }, [editingRule, accounts, tags, todayStr]);
 
   // Adjust default category based on type
   const availableCategoryGroups = useMemo(() => {
@@ -202,40 +221,52 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
   ]);
 
   const naturalFrequencyText = useMemo(() => {
-    return formatFrequencyLabel(previewRule);
-  }, [previewRule]);
+    return formatFrequencyLabel(previewRule, language);
+  }, [previewRule, language]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const numAmount = parseItalianNumber(amount);
     if (!amount || isNaN(numAmount) || numAmount <= 0) {
-      setError('Please enter a valid amount greater than 0');
+      setError(validationT.invalidAmount);
       return;
     }
 
     if (!accountId) {
-      setError('Please select an account');
+      setError(isIt ? 'Seleziona un conto.' : 'Please select an account');
       return;
     }
 
     if (type === 'transfer') {
       if (!toAccountId) {
-        setError('Please select a destination account for the transfer');
+        setError(
+          isIt
+            ? 'Seleziona un conto di destinazione per il trasferimento.'
+            : 'Please select a destination account for the transfer'
+        );
         return;
       }
       if (toAccountId === accountId) {
-        setError('Destination account must be different from source account');
+        setError(
+          isIt
+            ? 'Il conto di destinazione deve essere diverso dal conto di origine.'
+            : 'Destination account must be different from source account'
+        );
         return;
       }
     }
 
     if (!startDate) {
-      setError('Please provide a valid start date');
+      setError(isIt ? 'Inserisci una data di inizio valida.' : 'Please provide a valid start date');
       return;
     }
 
     if (hasEndDate && endDate && endDate < startDate) {
-      setError('End date cannot be earlier than start date');
+      setError(
+        isIt
+          ? 'La data di fine non può essere precedente alla data di inizio.'
+          : 'End date cannot be earlier than start date'
+      );
       return;
     }
 
@@ -252,13 +283,21 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
 
     const payload: Omit<RecurringMovement, 'id' | 'createdAt'> = {
       type,
-      amount: Math.round(numAmount * 100) / 100,
+      amount: round2(numAmount),
       accountId,
       toAccountId: type === 'transfer' ? toAccountId : undefined,
       categoryId: type !== 'transfer' ? (categoryId || undefined) : undefined,
       subcategoryId: type !== 'transfer' ? (subcategoryId || undefined) : undefined,
       occasionGroupId: occasionGroupId || undefined,
-      note: note.trim() || (type === 'transfer' ? 'Scheduled Transfer' : 'Recurring Movement'),
+      note:
+        note.trim() ||
+        (type === 'transfer'
+          ? isIt
+            ? 'Trasferimento Programmato'
+            : 'Scheduled Transfer'
+          : isIt
+          ? 'Movimento Ricorrente'
+          : 'Recurring Movement'),
       notes: notes.trim() || undefined,
       frequency,
       interval: Math.max(1, interval || 1),
@@ -281,63 +320,56 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
     onClose();
   };
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  const typePillLayoutId = hideHeader ? 'recurring-type-pill-inline' : 'recurring-type-pill';
 
-  if (!isOpen || typeof document === 'undefined') return null;
-
-  return createPortal(
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto cursor-pointer"
-    >
-      <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 12 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
-        className="w-full max-w-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden my-6 cursor-default"
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-100 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-900/40">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shadow-xs">
+  return (
+    <div className={hideHeader ? 'min-w-0' : 'flex flex-col flex-1 min-h-0 min-w-0'}>
+      {!hideHeader && (
+        <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4 border-b border-zinc-100 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-900/40 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shadow-xs shrink-0">
               <Repeat className="w-4.5 h-4.5" />
             </div>
-            <div>
-              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
-                {editingRule ? 'Edit Recurring Movement' : 'New Recurring Movement'}
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-50 truncate">
+                {editingRule
+                  ? isIt
+                    ? 'Modifica Movimento Ricorrente'
+                    : 'Edit Recurring Movement'
+                  : isIt
+                  ? 'Nuovo Movimento Ricorrente'
+                  : 'New Recurring Movement'}
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Automatically posts when due
+                {isIt ? 'Registrato automaticamente alla scadenza' : 'Automatically posts when due'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded-lg transition-colors cursor-pointer"
-            aria-label="Close modal"
+            className="p-2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded-lg transition-colors cursor-pointer shrink-0"
+            aria-label={TRANSLATIONS[language].common.close}
           >
             <X className="w-5 h-5" />
           </button>
         </div>
+      )}
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+      <form
+        onSubmit={handleSubmit}
+        noValidate
+        className={
+          hideHeader
+            ? 'space-y-4 min-w-0'
+            : 'p-4 pt-3 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-w-0'
+        }
+      >
           {error && (
-            <div className="flex items-center gap-2 p-3 text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 rounded-xl">
+            <div
+              role="alert"
+              className="flex items-center gap-2 p-3 text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 rounded-xl"
+            >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -346,7 +378,7 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
           {/* Type Selector (Segmented buttons) */}
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              Movement Type
+              {isIt ? 'Tipo di Movimento' : 'Movement Type'}
             </label>
             <div className="grid grid-cols-3 gap-1.5 p-1 bg-zinc-100 dark:bg-zinc-900 rounded-xl">
               <button
@@ -360,13 +392,13 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
               >
                 {type === 'expense' && (
                   <motion.div
-                    layoutId="recurring-type-pill"
+                    layoutId={typePillLayoutId}
                     transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
                     className="absolute inset-0 rounded-lg bg-white dark:bg-zinc-800 -z-10 shadow-xs"
                   />
                 )}
                 <ArrowUpRight className="w-3.5 h-3.5" />
-                Expense
+                {TRANSLATIONS[language].quickLog.expense}
               </button>
               <button
                 type="button"
@@ -379,13 +411,13 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
               >
                 {type === 'income' && (
                   <motion.div
-                    layoutId="recurring-type-pill"
+                    layoutId={typePillLayoutId}
                     transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
                     className="absolute inset-0 rounded-lg bg-white dark:bg-zinc-800 -z-10 shadow-xs"
                   />
                 )}
                 <ArrowDownLeft className="w-3.5 h-3.5" />
-                Income
+                {TRANSLATIONS[language].quickLog.income}
               </button>
               <button
                 type="button"
@@ -398,24 +430,24 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
               >
                 {type === 'transfer' && (
                   <motion.div
-                    layoutId="recurring-type-pill"
+                    layoutId={typePillLayoutId}
                     transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
                     className="absolute inset-0 rounded-lg bg-white dark:bg-zinc-800 -z-10 shadow-xs"
                   />
                 )}
                 <ArrowRightLeft className="w-3.5 h-3.5" />
-                Transfer
+                {TRANSLATIONS[language].quickLog.transfer}
               </button>
             </div>
           </div>
 
           {/* Amount & Description */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="space-y-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3.5 min-w-0">
+            <div className="space-y-1.5 min-w-0">
               <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Amount ({mainCurrency})
+                {TRANSLATIONS[language].common.amount} ({mainCurrency})
               </label>
-              <div className="flex items-center bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 focus-within:ring-2 focus-within:ring-zinc-950 dark:focus-within:ring-zinc-100 transition-all">
+              <div className="flex items-center bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 focus-within:ring-2 focus-within:ring-zinc-950 dark:focus-within:ring-zinc-100 transition-all min-w-0">
                 <span className="text-sm font-semibold text-zinc-400 mr-2 shrink-0 select-none">
                   {mainCurrencySymbol}
                 </span>
@@ -425,23 +457,31 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                   placeholder="0,00"
                   value={amount}
                   onChange={e => setAmount(normalizeDecimalInput(e.target.value))}
-                  className="w-full py-2 text-sm font-semibold bg-transparent focus:outline-none text-zinc-900 dark:text-zinc-100"
-                  required
+                  onBlur={() => setAmount(prev => roundDecimalString(prev))}
+                  className="w-full min-w-0 py-2 text-sm font-semibold bg-transparent focus:outline-none text-zinc-900 dark:text-zinc-100"
                 />
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0">
               <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Description / Merchant
+                {isIt ? 'Descrizione / Esercente' : 'Description / Merchant'}
               </label>
               <input
                 type="text"
                 maxLength={255}
-                placeholder={type === 'transfer' ? 'Auto-deposit savings' : 'e.g. Spotify, Rent, Salary'}
+                placeholder={
+                  type === 'transfer'
+                    ? isIt
+                      ? 'Accantonamento automatico'
+                      : 'Auto-deposit savings'
+                    : isIt
+                    ? 'es. Spotify, Affitto, Stipendio'
+                    : 'e.g. Spotify, Rent, Salary'
+                }
                 value={note}
                 onChange={e => setNote(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-950 dark:focus:ring-zinc-100 transition-all text-zinc-900 dark:text-zinc-100"
+                className="w-full min-w-0 max-w-full px-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-950 dark:focus:ring-zinc-100 transition-all text-zinc-900 dark:text-zinc-100"
               />
             </div>
           </div>
@@ -455,13 +495,25 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                   const AccIcon = selectedAcc ? getIcon(selectedAcc.icon) : Wallet;
                   return <AccIcon className="w-3.5 h-3.5 shrink-0" style={selectedAcc ? { color: resolveAccountColor(selectedAcc, resolvedTheme === 'dark') } : undefined} />;
                 })()}
-                <span>{type === 'transfer' ? 'From Account' : 'Account'}</span>
+                <span>
+                  {type === 'transfer'
+                    ? isIt
+                      ? 'Conto di Origine'
+                      : 'From Account'
+                    : TRANSLATIONS[language].common.account}
+                </span>
               </label>
               <CustomSelect
                 size="sm"
                 value={accountId}
                 onChange={setAccountId}
-                ariaLabel={type === 'transfer' ? 'From Account' : 'Account'}
+                ariaLabel={
+                  type === 'transfer'
+                    ? isIt
+                      ? 'Conto di Origine'
+                      : 'From Account'
+                    : TRANSLATIONS[language].common.account
+                }
                 options={accounts
                   .filter(a => !a.isArchived)
                   .map(acc => {
@@ -469,7 +521,7 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                     return {
                       value: acc.id,
                       label: acc.name,
-                      subtitle: acc.type,
+                      subtitle: getLocalizedAccountTypeLabel(acc.type, language),
                       icon: (
                         <AccIcon
                           className="w-3.5 h-3.5 shrink-0"
@@ -489,16 +541,16 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                     const DestIcon = destAcc ? getIcon(destAcc.icon) : ArrowRightLeft;
                     return <DestIcon className="w-3.5 h-3.5 shrink-0" style={destAcc ? { color: resolveAccountColor(destAcc, resolvedTheme === 'dark') } : undefined} />;
                   })()}
-                  <span>To Account</span>
+                  <span>{isIt ? 'Conto di Destinazione' : 'To Account'}</span>
                 </label>
                 <CustomSelect
                   size="sm"
                   value={toAccountId}
                   onChange={setToAccountId}
-                  ariaLabel="To Account"
-                  placeholder="Select destination..."
+                  ariaLabel={isIt ? 'Conto di Destinazione' : 'To Account'}
+                  placeholder={isIt ? 'Seleziona destinazione...' : 'Select destination...'}
                   options={[
-                    { value: '', label: 'Select destination...' },
+                    { value: '', label: isIt ? 'Seleziona destinazione...' : 'Select destination...' },
                     ...accounts
                       .filter(a => !a.isArchived && a.id !== accountId)
                       .map(acc => {
@@ -506,7 +558,7 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                         return {
                           value: acc.id,
                           label: acc.name,
-                          subtitle: acc.type,
+                          subtitle: getLocalizedAccountTypeLabel(acc.type, language),
                           icon: (
                             <DestIcon
                               className="w-3.5 h-3.5 shrink-0"
@@ -522,7 +574,7 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
                   <Tag className="w-3.5 h-3.5 text-zinc-400" />
-                  Category
+                  {TRANSLATIONS[language].common.category}
                 </label>
                 <CustomSelect
                   size="sm"
@@ -531,14 +583,14 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                     setCategoryId(val);
                     setSubcategoryId('');
                   }}
-                  ariaLabel="Category"
+                  ariaLabel={TRANSLATIONS[language].common.category}
                   groups={availableCategoryGroups.map(grp => ({
-                    label: grp.name,
+                    label: getLocalizedCategoryGroupName(grp.id, grp.name, language),
                     options: grp.categories.map(cat => {
                       const CatIcon = getIcon(cat.icon);
                       return {
                         value: cat.id,
-                        label: cat.name,
+                        label: getLocalizedCategoryName(cat.id, cat.name, language),
                         icon: (
                           <CatIcon
                             className="w-3.5 h-3.5 shrink-0"
@@ -553,76 +605,95 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
             )}
           </div>
 
-          {/* Subcategory & Occasion Group (if expense/income) */}
-          {type !== 'transfer' && selectedCategory && selectedCategory.subcategories && selectedCategory.subcategories.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Subcategory (Optional)
-                </label>
-                <CustomSelect
-                  size="sm"
-                  value={subcategoryId}
-                  onChange={setSubcategoryId}
-                  ariaLabel="Subcategory"
-                  options={[
-                    { value: '', label: 'None / Default' },
-                    ...selectedCategory.subcategories.map(sub => ({
-                      value: sub.id,
-                      label: sub.name,
-                    })),
-                  ]}
-                />
-              </div>
+          {/* Subcategory & Tag (if expense/income) */}
+          {type !== 'transfer' && (() => {
+            const hasSubcategories = Boolean(
+              selectedCategory &&
+                selectedCategory.subcategories &&
+                selectedCategory.subcategories.length > 0
+            );
+            const selectableTags = tags.filter(t => !t.isArchived || t.id === occasionGroupId);
+            const hasTags = selectableTags.length > 0;
+            if (!hasSubcategories && !hasTags) return null;
 
-              {tags.length > 0 && (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Tag (Optional)
-                  </label>
-                  <CustomSelect
-                    size="sm"
-                    value={occasionGroupId}
-                    onChange={setOccasionGroupId}
-                    ariaLabel="Tag"
-                    options={[
-                      { value: '', label: 'None' },
-                      ...tags
-                        .filter(t => !t.isArchived)
-                        .map(t => ({
-                          value: t.name,
+            return (
+              <div className={`grid grid-cols-1 ${hasSubcategories && hasTags ? 'sm:grid-cols-2' : ''} gap-3.5`}>
+                {hasSubcategories && selectedCategory?.subcategories && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      {TRANSLATIONS[language].common.subcategory} ({TRANSLATIONS[language].common.optional})
+                    </label>
+                    <CustomSelect
+                      size="sm"
+                      value={subcategoryId}
+                      onChange={setSubcategoryId}
+                      ariaLabel={TRANSLATIONS[language].common.subcategory}
+                      options={[
+                        { value: '', label: isIt ? 'Nessuna / Predefinita' : 'None / Default' },
+                        ...selectedCategory.subcategories.map(sub => ({
+                          value: sub.id,
+                          label: getLocalizedSubcategoryName(sub.id, sub.name, language),
+                        })),
+                      ]}
+                    />
+                  </div>
+                )}
+
+                {hasTags && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Tag ({TRANSLATIONS[language].common.optional})
+                    </label>
+                    <CustomSelect
+                      size="sm"
+                      value={occasionGroupId}
+                      onChange={setOccasionGroupId}
+                      ariaLabel="Tag"
+                      options={[
+                        { value: '', label: TRANSLATIONS[language].common.none },
+                        ...selectableTags.map(t => ({
+                          value: t.id,
                           label: `#${t.name}`,
                           emoji: t.emoji || '🏷️',
                         })),
-                    ]}
-                  />
-                </div>
-              )}
-            </div>
-          )}
+                      ]}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Recurrence Frequency */}
           <div className="space-y-3 pt-2 border-t border-zinc-100 dark:border-zinc-900">
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5" />
-                Schedule & Frequency
+                {isIt ? 'Pianificazione e Frequenza' : 'Schedule & Frequency'}
               </label>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1 bg-zinc-100 dark:bg-zinc-900 rounded-xl">
-              {(['daily', 'weekly', 'monthly', 'yearly', 'custom'] as RecurrenceFrequency[]).map(f => (
+              {(
+                [
+                  { id: 'daily', label: isIt ? 'Giornaliero' : 'Daily' },
+                  { id: 'weekly', label: isIt ? 'Settimanale' : 'Weekly' },
+                  { id: 'monthly', label: isIt ? 'Mensile' : 'Monthly' },
+                  { id: 'yearly', label: isIt ? 'Annuale' : 'Yearly' },
+                  { id: 'custom', label: isIt ? 'Personaliz.' : 'Custom' },
+                ] as { id: RecurrenceFrequency; label: string }[]
+              ).map(f => (
                 <button
-                  key={f}
+                  key={f.id}
                   type="button"
-                  onClick={() => setFrequency(f)}
-                  className={`py-1.5 px-2 text-xs font-medium rounded-lg capitalize transition-all ${
-                    frequency === f
+                  onClick={() => setFrequency(f.id)}
+                  className={`py-1.5 px-2 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                    frequency === f.id
                       ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-xs'
                       : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                   }`}
                 >
-                  {f}
+                  {f.label}
                 </button>
               ))}
             </div>
@@ -630,7 +701,9 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
             {/* Custom Interval Settings */}
             {frequency === 'custom' && (
               <div className="flex items-center gap-2 p-3 bg-zinc-50 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-800 rounded-xl">
-                <span className="text-xs text-zinc-600 dark:text-zinc-400">Repeat every</span>
+                <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                  {isIt ? 'Ripeti ogni' : 'Repeat every'}
+                </span>
                 <input
                   type="number"
                   min="1"
@@ -639,29 +712,44 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                   onChange={e => setIntervalVal(Math.max(1, parseInt(e.target.value) || 1))}
                   className="w-16 px-2.5 py-1 text-sm font-semibold bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg text-center text-zinc-900 dark:text-zinc-100"
                 />
-                <span className="text-xs text-zinc-600 dark:text-zinc-400">days</span>
+                <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                  {isIt ? 'giorni' : 'days'}
+                </span>
               </div>
             )}
 
             {/* Weekly Day of Week Picker */}
             {frequency === 'weekly' && (
               <div className="space-y-1.5">
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">Repeat on</span>
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {isIt ? 'Ripeti il' : 'Repeat on'}
+                </span>
                 <div className="grid grid-cols-7 gap-1">
-                  {[
-                    { label: 'S', day: 0 },
-                    { label: 'M', day: 1 },
-                    { label: 'T', day: 2 },
-                    { label: 'W', day: 3 },
-                    { label: 'T', day: 4 },
-                    { label: 'F', day: 5 },
-                    { label: 'S', day: 6 },
-                  ].map(({ label, day }) => (
+                  {(isIt
+                    ? [
+                        { label: 'D', day: 0 },
+                        { label: 'L', day: 1 },
+                        { label: 'M', day: 2 },
+                        { label: 'M', day: 3 },
+                        { label: 'G', day: 4 },
+                        { label: 'V', day: 5 },
+                        { label: 'S', day: 6 },
+                      ]
+                    : [
+                        { label: 'S', day: 0 },
+                        { label: 'M', day: 1 },
+                        { label: 'T', day: 2 },
+                        { label: 'W', day: 3 },
+                        { label: 'T', day: 4 },
+                        { label: 'F', day: 5 },
+                        { label: 'S', day: 6 },
+                      ]
+                  ).map(({ label, day }) => (
                     <button
                       key={day}
                       type="button"
                       onClick={() => setDayOfWeek(day)}
-                      className={`h-8 rounded-lg text-xs font-medium transition-all ${
+                      className={`h-8 rounded-lg text-xs font-medium transition-all cursor-pointer ${
                         dayOfWeek === day
                           ? 'bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950'
                           : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-800'
@@ -677,22 +765,25 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
             {/* Monthly Day of Month Picker */}
             {frequency === 'monthly' && (
               <div className="flex flex-wrap items-center gap-2 p-3 bg-zinc-50 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-800 rounded-xl">
-                <span className="text-xs text-zinc-600 dark:text-zinc-400">Day of month:</span>
+                <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                  {isIt ? 'Giorno del mese:' : 'Day of month:'}
+                </span>
                 <div className="w-24 shrink-0">
                   <CustomSelect
                     size="xs"
                     value={String(dayOfMonth)}
                     onChange={val => setDayOfMonth(parseInt(val, 10))}
-                    ariaLabel="Day of month"
+                    ariaLabel={isIt ? 'Giorno del mese' : 'Day of month'}
                     options={Array.from({ length: 31 }, (_, i) => i + 1).map(d => {
-                      const suffix =
-                        d === 1 || d === 21 || d === 31
-                          ? 'st'
-                          : d === 2 || d === 22
-                          ? 'nd'
-                          : d === 3 || d === 23
-                          ? 'rd'
-                          : 'th';
+                      const suffix = isIt
+                        ? '°'
+                        : d === 1 || d === 21 || d === 31
+                        ? 'st'
+                        : d === 2 || d === 22
+                        ? 'nd'
+                        : d === 3 || d === 23
+                        ? 'rd'
+                        : 'th';
                       return {
                         value: String(d),
                         label: `${d}${suffix}`,
@@ -700,30 +791,31 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                     })}
                   />
                 </div>
-                <span className="text-xs text-zinc-400">(adjusted for shorter months)</span>
+                <span className="text-xs text-zinc-400">
+                  {isIt ? '(adattato ai mesi più corti)' : '(adjusted for shorter months)'}
+                </span>
               </div>
             )}
 
             {/* Start and End Dates */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2">
-              <div className="space-y-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3.5 pt-2 min-w-0">
+              <div className="space-y-1.5 min-w-0">
                 <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-zinc-400" />
-                  First Execution / Start Date
+                  <Calendar className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <span>{isIt ? 'Prima Esecuzione / Inizio' : 'First Execution / Start Date'}</span>
                 </label>
                 <input
                   type="date"
                   value={startDate}
                   onChange={e => handleStartDateChange(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-950 dark:focus:ring-zinc-100 text-zinc-900 dark:text-zinc-100"
-                  required
+                  className="w-full min-w-0 max-w-full px-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-950 dark:focus:ring-zinc-100 text-zinc-900 dark:text-zinc-100"
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 min-w-0">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    End Date
+                    {isIt ? 'Data Fine' : 'End Date'}
                   </label>
                   <label className="flex items-center gap-1.5 text-xs text-zinc-500 cursor-pointer">
                     <input
@@ -732,7 +824,7 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                       onChange={e => setHasEndDate(e.target.checked)}
                       className="rounded border-zinc-300 dark:border-zinc-700 text-zinc-900 focus:ring-zinc-900"
                     />
-                    Expires
+                    {isIt ? 'Scade' : 'Expires'}
                   </label>
                 </div>
                 {hasEndDate ? (
@@ -741,11 +833,11 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
                     value={endDate}
                     min={startDate}
                     onChange={e => setEndDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-950 dark:focus:ring-zinc-100 text-zinc-900 dark:text-zinc-100"
+                    className="w-full min-w-0 max-w-full px-3 py-2 text-sm bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-zinc-950 dark:focus:ring-zinc-100 text-zinc-900 dark:text-zinc-100"
                   />
                 ) : (
                   <div className="px-3 py-2 text-xs text-zinc-400 bg-zinc-50/50 dark:bg-zinc-900/30 border border-zinc-200/50 dark:border-zinc-800/50 rounded-xl">
-                    Never expires (indefinite)
+                    {isIt ? 'Senza scadenza' : 'Never expires (indefinite)'}
                   </div>
                 )}
               </div>
@@ -755,10 +847,16 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
             <div className="flex items-center justify-between p-3 bg-zinc-50 dark:bg-zinc-900/50 border border-zinc-200/80 dark:border-zinc-800 rounded-xl">
               <div>
                 <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 block">
-                  Automated Posting Status
+                  {isIt ? 'Stato Registrazione Automatica' : 'Automated Posting Status'}
                 </span>
                 <span className="text-xs text-zinc-500">
-                  {isActive ? 'Active — automatically generates movements when due' : 'Paused — rule will not generate movements'}
+                  {isActive
+                    ? isIt
+                      ? 'Attiva — genera automaticamente i movimenti alla scadenza'
+                      : 'Active — automatically generates movements when due'
+                    : isIt
+                    ? 'In pausa — la regola non genererà nuovi movimenti'
+                    : 'Paused — rule will not generate movements'}
                 </span>
               </div>
               <button
@@ -780,9 +878,14 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
             <div className="p-3 bg-zinc-100 dark:bg-zinc-900 rounded-xl flex items-center gap-2.5 text-xs text-zinc-600 dark:text-zinc-300">
               <Repeat className="w-4 h-4 text-zinc-500 shrink-0" />
               <div>
-                <span className="font-medium text-zinc-900 dark:text-zinc-100">Schedule summary: </span>
+                <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                  {isIt ? 'Riepilogo pianificazione: ' : 'Schedule summary: '}
+                </span>
                 <span>{naturalFrequencyText}</span>
-                <span className="text-zinc-400"> · Starts {startDate}</span>
+                <span className="text-zinc-400">
+                  {' '}
+                  · {isIt ? 'Dal' : 'Starts'} {startDate}
+                </span>
               </div>
             </div>
           </div>
@@ -794,7 +897,7 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 rounded-xl transition-colors cursor-pointer"
             >
-              Cancel
+              {TRANSLATIONS[language].common.cancel}
             </button>
             <motion.button
               type="submit"
@@ -802,12 +905,47 @@ export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
               transition={{ type: 'spring', stiffness: 500, damping: 25 }}
               className="px-5 py-2 text-xs font-medium bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-950 rounded-xl transition-all shadow-xs cursor-pointer"
             >
-              {editingRule ? 'Save Changes' : 'Create Recurring Rule'}
+              {editingRule
+                ? isIt
+                  ? 'Salva Modifiche'
+                  : 'Save Changes'
+                : isIt
+                ? 'Crea Regola Ricorrente'
+                : 'Create Recurring Rule'}
             </motion.button>
           </div>
-        </form>
-      </motion.div>
-    </motion.div>,
-    document.body
+      </form>
+    </div>
+  );
+};
+
+export const RecurringManageModal: React.FC<RecurringManageModalProps> = ({
+  isOpen,
+  onClose,
+  editingRule,
+}) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, onClose]);
+
+  return (
+    <ResponsiveSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-[100]"
+      maxWidthClass="sm:max-w-lg"
+      cardClassName="dark:bg-zinc-950"
+    >
+      <RecurringManageContent editingRule={editingRule} onClose={onClose} />
+    </ResponsiveSheet>
   );
 };

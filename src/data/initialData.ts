@@ -108,6 +108,28 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
           { id: 'sub-personal-care', name: 'Personal Care', icon: 'Scissors' },
         ],
       },
+      {
+        id: 'cat-unrecovered-debt',
+        groupId: 'grp-essentials',
+        name: 'Repayment Shortfalls',
+        icon: 'AlertCircle',
+        color: '#ea580c',
+        kind: 'expense',
+        subcategories: [
+          { id: 'sub-shortfall-discount', name: 'Repaid Less / Discounted', icon: 'AlertCircle' },
+        ],
+      },
+      {
+        id: 'cat-balance-adjustment',
+        groupId: 'grp-essentials',
+        name: 'Balance Adjustments',
+        icon: 'Scale',
+        color: '#0284c7',
+        kind: 'expense',
+        subcategories: [
+          { id: 'sub-balance-check', name: 'Balance Checkup', icon: 'Scale' },
+        ],
+      },
     ],
   },
   {
@@ -218,6 +240,17 @@ export const INITIAL_CATEGORY_GROUPS: CategoryGroup[] = [
           { id: 'sub-tax-refunds', name: 'Tax Refunds', icon: 'Receipt' },
           { id: 'sub-reimbursements', name: 'Reimbursements', icon: 'Receipt' },
           { id: 'sub-cashbacks', name: 'Cashbacks', icon: 'RotateCcw' },
+        ],
+      },
+      {
+        id: 'cat-repayment-extras',
+        groupId: 'grp-income',
+        name: 'Repayment Round-Ups',
+        icon: 'CircleDollarSign',
+        color: '#0d9488',
+        kind: 'income',
+        subcategories: [
+          { id: 'sub-repay-roundup', name: 'Extra Round-Up', icon: 'Plus' },
         ],
       },
     ],

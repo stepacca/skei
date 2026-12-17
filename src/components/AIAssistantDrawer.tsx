@@ -17,14 +17,25 @@ import {
   AlertTriangle,
   Loader2,
   AudioLines,
-  ImagePlus,
+  ScanLine,
+  Layers,
+  ChevronDown,
+  BarChart3,
+  MapPin,
+  Users,
 } from 'lucide-react';
 import { useLedger } from '../context/LedgerContext';
+import { useTheme } from '../context/ThemeContext';
 import { useDeviceInput } from '../hooks/useDeviceInput';
 import { useLiveVoice } from '../hooks/useLiveVoice';
+import { useVoiceDictation } from '../hooks/useVoiceDictation';
 import { useAISettings } from '../hooks/useAISettings';
+import { useAIUsage } from '../hooks/useAIUsage';
+import { useFloatingToastLift } from '../utils/floatingToastSignal';
 import {
+  AIRequestError,
   runChatTurnWithTools,
+  stripImagesFromContents,
   type GeminiContentPayload,
   type GeminiPartPayload,
   type ResolvedTier,
@@ -35,7 +46,10 @@ import {
   prepareImageAttachment,
   type PreparedImageAttachment,
 } from '../utils/imageAttachment';
+import { runReceiptOcr, type ReceiptOcrResult } from '../utils/receiptOcr';
 import { formatShortDate, formatTime24 } from '../utils/format';
+import { ACCORDION_TRANSITION } from '../utils/motion';
+import { getItemTypeColor, getLocalizedItemTypeLabel } from '../utils/itemTypes';
 import { TransactionEditModal } from './TransactionEditModal';
 import type { Transaction } from '../types';
 
@@ -64,26 +78,58 @@ interface StoredSessionState {
   mode: RoutingMode;
 }
 
+interface PendingImageAttachment extends PreparedImageAttachment {
+  ocrStatus: 'scanning' | 'done' | 'error';
+  ocr?: ReceiptOcrResult;
+}
+
 const MAX_IMAGES_PER_MESSAGE = 4;
 
-const STARTER_PROMPTS = [
-  'How much have I spent this month?',
-  'Who owes me money right now?',
-  'Log €14,50 lunch on my default card',
-  'Analyze my spending velocity and categories',
-];
+const getRateLimitBanner = (isIt: boolean) =>
+  isIt
+    ? 'Limite IA raggiunto, riprova tra un minuto (il limite giornaliero si azzera a mezzanotte PT)'
+    : 'AI limit reached, try again in a minute (daily limit resets at midnight Pacific time)';
 
-const MODE_OPTIONS: { id: RoutingMode; label: string; title: string }[] = [
-  { id: 'auto', label: 'Auto', title: 'Automatically picks Fast, Standard, or Deep per task' },
-  { id: 'fast', label: 'Fast', title: 'gemini-3.1-flash-lite for instant lookups' },
-  { id: 'standard', label: 'Standard', title: 'gemini-4-hydrogen for balanced Q&A and logging' },
-  { id: 'deep', label: 'Deep', title: 'gemini-4-hydrogen (XHIGH) for deep spending audits' },
-];
+function formatElapsedClock(totalSeconds: number): string {
+  const mins = Math.floor(Math.max(0, totalSeconds) / 60);
+  const secs = Math.max(0, totalSeconds) % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
-function formatTierMeta(tier?: ResolvedTier | 'live', modelLabel?: string): string {
-  if (tier === 'live') return 'Voice · gemini-3.8-live';
-  if (tier === 'fast') return `Fast · ${modelLabel || 'gemini-3.1-flash-lite'}`;
-  if (tier === 'deep') return `Deep · ${modelLabel || 'gemini-4-hydrogen'}`;
+const getStarterPrompts = (isIt: boolean) =>
+  isIt
+    ? [
+        'Quanto ho speso questo mese?',
+        'Chi mi deve dei soldi adesso?',
+        'Registra €14,50 pranzo sulla carta predefinita',
+        'Analizza il ritmo di spesa e le categorie',
+      ]
+    : [
+        'How much have I spent this month?',
+        'Who owes me money right now?',
+        'Log €14,50 lunch on my default card',
+        'Analyze my spending velocity and categories',
+      ];
+
+const getModeOptions = (isIt: boolean): { id: RoutingMode; label: string; title: string }[] =>
+  isIt
+    ? [
+        { id: 'auto', label: 'Auto', title: 'Instrada tra gemini-3.5-flash-lite e gemini-4-hydrogen' },
+        { id: 'fast', label: 'Veloce', title: 'gemini-3.5-flash-lite' },
+        { id: 'standard', label: 'Standard', title: 'gemini-4-hydrogen' },
+        { id: 'deep', label: 'Approfondita', title: 'gemini-4-hydrogen (ragionamento esteso)' },
+      ]
+    : [
+        { id: 'auto', label: 'Auto', title: 'Routes between gemini-3.5-flash-lite and gemini-4-hydrogen' },
+        { id: 'fast', label: 'Fast', title: 'gemini-3.5-flash-lite' },
+        { id: 'standard', label: 'Standard', title: 'gemini-4-hydrogen' },
+        { id: 'deep', label: 'Deep', title: 'gemini-4-hydrogen (extended thinking)' },
+      ];
+
+function formatTierMeta(tier?: ResolvedTier | 'live', modelLabel?: string, isIt = false): string {
+  if (tier === 'live') return `${isIt ? 'Voce' : 'Voice'} · ${modelLabel || 'gemini-4-live'}`;
+  if (tier === 'fast') return `${isIt ? 'Veloce' : 'Fast'} · ${modelLabel || 'gemini-3.5-flash-lite'}`;
+  if (tier === 'deep') return `${isIt ? 'Approfondita' : 'Deep'} · ${modelLabel || 'gemini-4-hydrogen'}`;
   if (tier === 'standard') return `Standard · ${modelLabel || 'gemini-4-hydrogen'}`;
   return modelLabel || '';
 }
@@ -149,12 +195,30 @@ function RichMessageText({ text }: { text: string }) {
 
 interface AIAssistantDrawerProps {
   hideTrigger?: boolean;
+  onOpenUsageSettings?: () => void;
+  pendingReceiptLaunch?: { id: string; files: File[] } | null;
+  onConsumeReceiptLaunch?: () => void;
 }
 
-export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigger = false }) => {
+export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({
+  hideTrigger = false,
+  onOpenUsageSettings,
+  pendingReceiptLaunch,
+  onConsumeReceiptLaunch,
+}) => {
   const ledger = useLedger();
+  const isIt = ledger.language === 'it';
+  const starterPrompts = useMemo(() => getStarterPrompts(isIt), [isIt]);
+  const modeOptions = useMemo(() => getModeOptions(isIt), [isIt]);
+  const { theme, setTheme } = useTheme();
   const { isTouchDevice } = useDeviceInput();
-  const { assistantEnabled, showAdvancedSelector } = useAISettings();
+  const {
+    assistantEnabled,
+    showAdvancedSelector,
+    setAssistantEnabled,
+    setShowAdvancedSelector,
+  } = useAISettings();
+  const { refreshUsage } = useAIUsage();
 
   const sessionStorageKey = useMemo(
     () => `skei_ai_session_v1_${ledger.currentUser?.uid || 'guest'}`,
@@ -166,17 +230,24 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [geminiContents, setGeminiContents] = useState<GeminiContentPayload[]>([]);
   const [inputText, setInputText] = useState('');
-  const [pendingImages, setPendingImages] = useState<PreparedImageAttachment[]>([]);
+  const [pendingImages, setPendingImages] = useState<PendingImageAttachment[]>([]);
+  const [lowConfidenceTurn, setLowConfidenceTurn] = useState<{
+    text: string;
+    images: PendingImageAttachment[];
+  } | null>(null);
   const [isPreparingImages, setIsPreparingImages] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [toolStatus, setToolStatus] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [lastFailedTurn, setLastFailedTurn] = useState<{
     text: string;
-    images: PreparedImageAttachment[];
+    images: PendingImageAttachment[];
+    sendImageOnce?: boolean;
   } | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -184,6 +255,10 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeVoiceUserMsgIdRef = useRef<string | null>(null);
   const activeVoiceAssistantMsgIdRef = useRef<string | null>(null);
+  const hydratedKeyRef = useRef<string | null>(null);
+  const consumedReceiptLaunchIdRef = useRef<string | null>(null);
+  const showAdvancedSelectorRef = useRef(showAdvancedSelector);
+  showAdvancedSelectorRef.current = showAdvancedSelector;
 
   // Reset mode back to automatic whenever advanced selector is turned off in Settings
   useEffect(() => {
@@ -192,7 +267,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     }
   }, [showAdvancedSelector]);
 
-  // Hydrate session-only history when user scope resolves
+  // Hydrate session-only history once per user scope
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem(sessionStorageKey);
@@ -206,10 +281,10 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
         setMessages(parsed.messages.filter((m) => m && m.status !== 'streaming'));
       }
       if (Array.isArray(parsed.contents)) {
-        setGeminiContents(parsed.contents);
+        setGeminiContents(stripImagesFromContents(parsed.contents));
       }
       if (
-        showAdvancedSelector &&
+        showAdvancedSelectorRef.current &&
         (parsed.mode === 'auto' ||
           parsed.mode === 'fast' ||
           parsed.mode === 'standard' ||
@@ -219,11 +294,16 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
       }
     } catch {
       // Ignore corrupt session storage
+    } finally {
+      hydratedKeyRef.current = sessionStorageKey;
     }
-  }, [sessionStorageKey, showAdvancedSelector]);
+  }, [sessionStorageKey]);
 
-  // Persist current session state safely to sessionStorage
+  // Persist current session state safely to sessionStorage after hydration completes
   useEffect(() => {
+    if (hydratedKeyRef.current !== sessionStorageKey) {
+      return;
+    }
     try {
       const cleanMessages = messages.map((m) => ({
         ...m,
@@ -231,14 +311,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
         // Keep light image metadata without bloating sessionStorage
         images: m.images?.map((img) => ({ id: img.id, name: img.name, previewUrl: '' })),
       }));
-      const cleanContents: GeminiContentPayload[] = geminiContents.map((c) => ({
-        ...c,
-        parts: c.parts.map((p) =>
-          p.inlineData
-            ? { text: '[Attached receipt or list image]' }
-            : p
-        ),
-      }));
+      const cleanContents: GeminiContentPayload[] = stripImagesFromContents(geminiContents);
       const state: StoredSessionState = {
         messages: cleanMessages,
         contents: cleanContents,
@@ -255,8 +328,10 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
       accounts: ledger.accounts,
       categoryGroups: ledger.categoryGroups,
       transactions: ledger.transactions,
+      recurringMovements: ledger.recurringMovements,
       people: ledger.people,
       tags: ledger.tags,
+      activeTagIds: ledger.activeTagIds,
       calculatedBalances: ledger.calculatedBalances,
       totalNetWorth: ledger.totalNetWorth,
       mainCurrency: ledger.mainCurrency,
@@ -267,25 +342,63 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
       formatCurrency: ledger.formatCurrency,
       addTransaction: ledger.addTransaction,
       updateTransaction: ledger.updateTransaction,
+      deleteTransaction: ledger.deleteTransaction,
       transferFunds: ledger.transferFunds,
+      addRecurringMovement: ledger.addRecurringMovement,
+      updateRecurringMovement: ledger.updateRecurringMovement,
+      deleteRecurringMovement: ledger.deleteRecurringMovement,
+      toggleRecurringMovementActive: ledger.toggleRecurringMovementActive,
+      addAccount: ledger.addAccount,
+      updateAccount: ledger.updateAccount,
+      deleteAccount: ledger.deleteAccount,
+      setDefaultAccount: ledger.setDefaultAccount,
+      reorderAccounts: ledger.reorderAccounts,
+      updateCategoryGroupTarget: ledger.updateCategoryGroupTarget,
+      addCategoryItem: ledger.addCategoryItem,
+      updateCategoryItem: ledger.updateCategoryItem,
+      deleteCategoryItem: ledger.deleteCategoryItem,
+      addSubcategory: ledger.addSubcategory,
+      updateSubcategory: ledger.updateSubcategory,
+      deleteSubcategory: ledger.deleteSubcategory,
+      reorderCategories: ledger.reorderCategories,
+      addPerson: ledger.addPerson,
+      updatePerson: ledger.updatePerson,
+      deletePerson: ledger.deletePerson,
+      reorderPeople: ledger.reorderPeople,
+      settleRepayment: ledger.settleRepayment,
+      addTag: ledger.addTag,
+      updateTag: ledger.updateTag,
+      deleteTag: ledger.deleteTag,
+      reorderTags: ledger.reorderTags,
+      togglePinTag: ledger.togglePinTag,
+      toggleSessionTag: ledger.toggleSessionTag,
+      setSessionTagIds: ledger.setSessionTagIds,
+      clearSessionTags: ledger.clearSessionTags,
+      language: ledger.language,
+      setLanguage: ledger.setLanguage,
+      setMainCurrency: ledger.setMainCurrency,
+      theme,
+      setTheme,
+      includeSharedInTotals: ledger.includeSharedInTotals,
+      setIncludeSharedInTotals: ledger.setIncludeSharedInTotals,
+      assistantEnabled,
+      showAdvancedSelector,
+      setAssistantEnabled,
+      setShowAdvancedSelector,
+      cloudSyncStatus: ledger.cloudSyncStatus,
+      dataCheckReport: ledger.dataCheckReport,
+      syncNow: ledger.syncNow,
+      exportJSON: ledger.exportJSON,
+      exportCSV: ledger.exportCSV,
     }),
     [
-      ledger.accounts,
-      ledger.categoryGroups,
-      ledger.transactions,
-      ledger.people,
-      ledger.tags,
-      ledger.calculatedBalances,
-      ledger.totalNetWorth,
-      ledger.mainCurrency,
-      ledger.personDebtSummaries,
-      ledger.totalPendingOwed,
-      ledger.monthStats,
-      ledger.categoryGroupStats,
-      ledger.formatCurrency,
-      ledger.addTransaction,
-      ledger.updateTransaction,
-      ledger.transferFunds,
+      ledger,
+      theme,
+      setTheme,
+      assistantEnabled,
+      showAdvancedSelector,
+      setAssistantEnabled,
+      setShowAdvancedSelector,
     ]
   );
 
@@ -293,7 +406,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
   const handleVoiceInputTranscript = useCallback((chunk: string, isFinal: boolean) => {
     if (chunk) {
       if (!activeVoiceUserMsgIdRef.current) {
-        const id = `msg-v-u-${Date.now()}`;
+        const id = `msg-v-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         activeVoiceUserMsgIdRef.current = id;
         setMessages((prev) => [
           ...prev,
@@ -325,7 +438,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
   const handleVoiceOutputTranscript = useCallback((chunk: string, isFinal: boolean) => {
     if (chunk) {
       if (!activeVoiceAssistantMsgIdRef.current) {
-        const id = `msg-v-a-${Date.now()}`;
+        const id = `msg-v-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         activeVoiceAssistantMsgIdRef.current = id;
         setMessages((prev) => [
           ...prev,
@@ -335,7 +448,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
             text: chunk,
             source: 'voice',
             tier: 'live',
-            modelLabel: 'gemini-3.8-live',
+            modelLabel: 'gemini-4-live',
             timestamp: new Date().toISOString(),
             status: 'streaming',
           },
@@ -367,7 +480,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
         )
       );
     } else {
-      const id = `msg-v-a-${Date.now()}`;
+      const id = `msg-v-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       activeVoiceAssistantMsgIdRef.current = id;
       setMessages((prev) => [
         ...prev,
@@ -377,7 +490,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
           text: '',
           source: 'voice',
           tier: 'live',
-          modelLabel: 'gemini-3.8-live',
+          modelLabel: 'gemini-4-live',
           timestamp: new Date().toISOString(),
           status: 'streaming',
           actionCards: [card],
@@ -390,6 +503,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     voiceState,
     isMuted,
     micLevel,
+    voiceSecondsElapsed,
     startSession,
     stopSession,
     toggleMute,
@@ -401,20 +515,48 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     onError: (msg) => {
       setErrorBanner(msg);
     },
+    onNotice: (msg) => {
+      setErrorBanner(msg);
+    },
+    onVoiceEnded: () => {
+      void refreshUsage();
+    },
   });
 
   const isVoiceActive =
     voiceState === 'connecting' || voiceState === 'listening' || voiceState === 'speaking';
 
+  const {
+    isDictating,
+    isTranscribing,
+    toggleDictation,
+    stopDictation,
+  } = useVoiceDictation({
+    language: ledger.language,
+    currentText: inputText,
+    onTextChange: setInputText,
+    onError: (msg) => setErrorBanner(msg),
+  });
+
+  // 60-second rate-limit cooldown countdown after 429 responses
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownSeconds]);
+
   // If assistant is turned off in Settings, cleanly stop active voice and close drawer
   useEffect(() => {
     if (!assistantEnabled) {
+      stopDictation({ abort: true });
       if (isVoiceActive) {
         stopSession();
       }
       setIsOpen(false);
     }
-  }, [assistantEnabled, isVoiceActive, stopSession]);
+  }, [assistantEnabled, isVoiceActive, stopSession, stopDictation]);
 
   // Auto-scroll thread smoothly on new content
   useEffect(() => {
@@ -429,7 +571,8 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !editingTx) {
+      if (e.key === 'Escape' && !editingTx && !e.defaultPrevented) {
+        stopDictation({ abort: true });
         if (isVoiceActive) {
           stopSession();
         }
@@ -438,7 +581,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, editingTx, isVoiceActive, stopSession]);
+  }, [isOpen, editingTx, isVoiceActive, stopSession, stopDictation]);
 
   // Auto-resize composer textarea
   useEffect(() => {
@@ -446,9 +589,10 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-  }, [inputText]);
+  }, [inputText, isVoiceActive]);
 
   const handleCloseDrawer = () => {
+    stopDictation({ abort: true });
     if (isVoiceActive) {
       stopSession();
     }
@@ -460,12 +604,14 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    stopDictation({ abort: true });
     if (isVoiceActive) {
       stopSession();
     }
     setMessages([]);
     setGeminiContents([]);
     setPendingImages([]);
+    setLowConfidenceTurn(null);
     setErrorBanner(null);
     setLastFailedTurn(null);
     setToolStatus(null);
@@ -477,27 +623,64 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     }
   };
 
-  const handleAddFiles = async (files: FileList | File[]) => {
+  const handleAddFiles = async (
+    files: FileList | File[]
+  ): Promise<PendingImageAttachment[]> => {
     const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (imageFiles.length === 0) return;
+    if (imageFiles.length === 0) return [];
 
     const remainingSlots = Math.max(0, MAX_IMAGES_PER_MESSAGE - pendingImages.length);
     if (remainingSlots === 0) {
-      setErrorBanner(`You can attach up to ${MAX_IMAGES_PER_MESSAGE} images per message.`);
-      return;
+      setErrorBanner(
+        isIt
+          ? `Puoi allegare fino a ${MAX_IMAGES_PER_MESSAGE} immagini per messaggio.`
+          : `You can attach up to ${MAX_IMAGES_PER_MESSAGE} images per message.`
+      );
+      return [];
     }
 
     setErrorBanner(null);
+    setLowConfidenceTurn(null);
     setIsPreparingImages(true);
     try {
       const prepared = await Promise.all(
         imageFiles.slice(0, remainingSlots).map((f) => prepareImageAttachment(f))
       );
-      setPendingImages((prev) => [...prev, ...prepared].slice(0, MAX_IMAGES_PER_MESSAGE));
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Could not attach image.');
-    } finally {
+      const initialAttachments: PendingImageAttachment[] = prepared.map((img) => ({
+        ...img,
+        ocrStatus: 'scanning',
+      }));
+      setPendingImages((prev) =>
+        [...prev, ...initialAttachments].slice(0, MAX_IMAGES_PER_MESSAGE)
+      );
       setIsPreparingImages(false);
+
+      // Run browser-side Tesseract OCR in background for each attached image
+      const completedAttachments = await Promise.all(
+        initialAttachments.map(async (item): Promise<PendingImageAttachment> => {
+          const ocrResult = await runReceiptOcr(item.previewUrl);
+          const updatedItem: PendingImageAttachment = {
+            ...item,
+            ocrStatus: ocrResult.error && !ocrResult.text ? 'error' : 'done',
+            ocr: ocrResult,
+          };
+          setPendingImages((prev) =>
+            prev.map((p) => (p.id === item.id ? updatedItem : p))
+          );
+          return updatedItem;
+        })
+      );
+      return completedAttachments;
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : isIt
+          ? 'Impossibile allegare l’immagine.'
+          : 'Could not attach image.'
+      );
+      setIsPreparingImages(false);
+      return [];
     }
   };
 
@@ -572,17 +755,47 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
 
   const sendMessage = async (
     overrideText?: string,
-    overrideImages?: PreparedImageAttachment[]
+    overrideImages?: PendingImageAttachment[],
+    options?: { sendImageOnce?: boolean; clearPending?: boolean }
   ) => {
+    const sendImageOnce = Boolean(options?.sendImageOnce);
     const attached = overrideImages ?? pendingImages;
     const rawText = (overrideText ?? inputText).trim();
-    const effectiveText =
-      rawText ||
-      (attached.length > 0
-        ? 'Extract the items, date, currency, and total from this image and let me know or log it if clear.'
-        : '');
+    const isAnyScanning = attached.some((img) => img.ocrStatus === 'scanning');
 
-    if ((!rawText && attached.length === 0) || isSending) return;
+    if (isSending || cooldownSeconds > 0 || isAnyScanning) return;
+
+    const ocrBlocks = attached
+      .map((img, idx) => {
+        const text = img.ocr?.text?.trim() || '';
+        if (!text) return '';
+        const label = attached.length > 1 ? `Receipt/Image ${idx + 1} (${img.name})` : `Receipt OCR (${img.name})`;
+        return `[${label}]\n${text}`;
+      })
+      .filter(Boolean);
+
+    const hasLowOcr = attached.some((img) => img.ocr?.isLowQuality || !img.ocr?.text?.trim());
+
+    if (!rawText && attached.length === 0) return;
+
+    // Never send inlineData by default; if photo text couldn't be read and user typed nothing, ask with credit warning
+    if (!sendImageOnce && !rawText && ocrBlocks.length === 0) {
+      setErrorBanner(
+        isIt
+          ? 'Impossibile leggere bene la foto. Puoi inviare la foto direttamente all’IA qui sotto (usa più crediti IA giornalieri) oppure scrivere i dettagli.'
+          : 'Could not read the photo clearly. You can send the photo directly to the AI below (uses more daily AI credits) or type the details.'
+      );
+      return;
+    }
+
+    const basePrompt =
+      rawText ||
+      (sendImageOnce
+        ? 'Extract the items, date, currency, and total from this image and let me know or log it if clear.'
+        : 'Extract the items, date, currency, and total from the OCR text below and let me know or log it if clear.');
+
+    const combinedText =
+      ocrBlocks.length > 0 ? `${basePrompt}\n\n${ocrBlocks.join('\n\n')}` : basePrompt;
 
     if (isVoiceActive) {
       stopSession();
@@ -590,10 +803,17 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
 
     setErrorBanner(null);
     setLastFailedTurn(null);
+    if (!sendImageOnce && hasLowOcr && attached.length > 0) {
+      setLowConfidenceTurn({ text: rawText, images: attached });
+    } else {
+      setLowConfidenceTurn(null);
+    }
+
     if (!overrideText) {
+      stopDictation({ abort: true });
       setInputText('');
     }
-    if (!overrideImages) {
+    if (!overrideImages || options?.clearPending) {
       setPendingImages([]);
     }
 
@@ -604,7 +824,15 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     const userMsg: ChatMessage = {
       id: userMsgId,
       role: 'user',
-      text: rawText || (attached.length === 1 ? 'Scan this receipt / list' : `Scan ${attached.length} images`),
+      text:
+        rawText ||
+        (attached.length === 1
+          ? isIt
+            ? 'Foto scontrino / spesa'
+            : 'Receipt / expense photo'
+          : isIt
+          ? `${attached.length} foto scontrini`
+          : `${attached.length} receipt photos`),
       images: attached.map((img) => ({
         id: img.id,
         name: img.name,
@@ -626,20 +854,26 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
 
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setIsSending(true);
-    setToolStatus(attached.length > 0 ? 'Reading image…' : null);
+    setToolStatus(
+      sendImageOnce ? (isIt ? 'Analisi foto in corso…' : 'Analyzing photo…') : null
+    );
 
-    const userParts: GeminiPartPayload[] = [
-      ...attached.map((img) => ({
-        inlineData: {
-          mimeType: img.mimeType,
-          data: img.base64Data,
-        },
-      })),
-      { text: effectiveText },
-    ];
+    // Send ONLY extracted OCR text by default; include inlineData ONLY for explicit one-shot sends
+    const userParts: GeminiPartPayload[] = sendImageOnce
+      ? [
+          ...attached.map((img) => ({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: img.base64Data,
+            },
+          })),
+          { text: combinedText },
+        ]
+      : [{ text: combinedText }];
 
+    const priorSanitizedContents = stripImagesFromContents(geminiContents);
     const nextContents: GeminiContentPayload[] = [
-      ...geminiContents,
+      ...priorSanitizedContents,
       { role: 'user', parts: userParts },
     ];
 
@@ -647,6 +881,9 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     abortControllerRef.current = controller;
 
     const effectiveMode: RoutingMode = showAdvancedSelector ? mode : 'auto';
+
+    let streamedText = '';
+    let collectedCardCount = 0;
 
     try {
       const { finalContents, resolvedMeta } = await runChatTurnWithTools({
@@ -665,6 +902,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
             );
           },
           onDelta: (chunk) => {
+            streamedText += chunk;
             setToolStatus(null);
             setMessages((prev) =>
               prev.map((m) =>
@@ -676,6 +914,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
             setToolStatus(label);
           },
           onActionCard: (card) => {
+            collectedCardCount += 1;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantMsgId
@@ -687,14 +926,19 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
         },
       });
 
+      const finalText = streamedText.trim()
+        ? streamedText
+        : collectedCardCount > 0
+        ? isIt
+          ? 'Fatto.'
+          : 'Done.'
+        : isIt
+        ? 'Nessuna risposta generata.'
+        : 'No response generated.';
+
       setMessages((prev) =>
         prev.map((m) => {
           if (m.id !== assistantMsgId) return m;
-          const finalText = m.text.trim()
-            ? m.text
-            : m.actionCards && m.actionCards.length > 0
-            ? 'Done.'
-            : 'No response generated.';
           if (resolvedMeta) {
             return {
               ...m,
@@ -708,24 +952,45 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
         })
       );
 
-      setMessages((latest) => {
-        const finalMsg = latest.find((m) => m.id === assistantMsgId);
-        const assistantText = finalMsg?.text || '';
-        setGeminiContents([
-          ...finalContents,
-          ...(assistantText ? [{ role: 'model' as const, parts: [{ text: assistantText }] }] : []),
-        ]);
-        return latest;
-      });
+      // Strip any image payloads immediately after the turn so images are never kept in geminiContents
+      const historyWithoutImages = stripImagesFromContents(finalContents);
+      setGeminiContents([
+        ...historyWithoutImages,
+        ...(finalText ? [{ role: 'model' as const, parts: [{ text: finalText }] }] : []),
+      ]);
     } catch (err) {
+      // Ensure geminiContents remains completely image-free even if the turn failed
+      setGeminiContents((prev) => stripImagesFromContents(prev));
+
       if ((err as Error)?.name === 'AbortError') {
         setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId));
       } else {
-        const errMsg = err instanceof Error ? err.message : 'Unable to reach Gemini right now.';
-        setErrorBanner(errMsg);
-        setLastFailedTurn({ text: rawText, images: attached });
+        const isRateLimit =
+          (err instanceof AIRequestError &&
+            (err.code === 'RESOURCE_EXHAUSTED' || err.status === 429)) ||
+          (err instanceof Error &&
+            (err.message.includes('429') || err.message.includes('AI limit reached')));
+
+        if (isRateLimit) {
+          setErrorBanner(getRateLimitBanner(isIt));
+          setCooldownSeconds(60);
+          setLastFailedTurn(null);
+        } else {
+          const errMsg =
+            err instanceof Error
+              ? err.message
+              : isIt
+              ? 'Impossibile raggiungere Gemini in questo momento.'
+              : 'Unable to reach Gemini right now.';
+          setErrorBanner(errMsg);
+          setLastFailedTurn({ text: rawText, images: attached, sendImageOnce });
+        }
         setMessages((prev) =>
-          prev.filter((m) => !(m.id === assistantMsgId && !m.text.trim() && !m.actionCards?.length))
+          prev.flatMap((m) => {
+            if (m.id !== assistantMsgId) return [m];
+            if (!m.text.trim() && !m.actionCards?.length) return [];
+            return [{ ...m, status: 'error' as const }];
+          })
         );
       }
     } finally {
@@ -739,9 +1004,13 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
     setErrorBanner(null);
     if (isVoiceActive) {
       stopSession();
-    } else {
-      void startSession();
+      return;
     }
+    if (inputText.trim() || pendingImages.length > 0) {
+      return;
+    }
+    stopDictation({ abort: true });
+    void startSession();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -750,6 +1019,49 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
       void sendMessage();
     }
   };
+
+  const receiptLaunchActionsRef = useRef({
+    setAssistantEnabled,
+    handleAddFiles,
+    sendMessage,
+    onConsumeReceiptLaunch,
+  });
+  receiptLaunchActionsRef.current = {
+    setAssistantEnabled,
+    handleAddFiles,
+    sendMessage,
+    onConsumeReceiptLaunch,
+  };
+
+  useEffect(() => {
+    if (!pendingReceiptLaunch || !pendingReceiptLaunch.files.length) return;
+    if (consumedReceiptLaunchIdRef.current === pendingReceiptLaunch.id) return;
+    consumedReceiptLaunchIdRef.current = pendingReceiptLaunch.id;
+
+    const {
+      setAssistantEnabled: enableAssistant,
+      handleAddFiles: addFiles,
+      sendMessage: dispatchMessage,
+      onConsumeReceiptLaunch: consumeLaunch,
+    } = receiptLaunchActionsRef.current;
+
+    enableAssistant(true);
+    setIsOpen(true);
+    consumeLaunch?.();
+
+    void (async () => {
+      const processed = await addFiles(pendingReceiptLaunch.files);
+      if (processed.length === 0) return;
+      const hasClearOcr = processed.some(
+        (img) => !img.ocr?.isLowQuality && Boolean(img.ocr?.text?.trim())
+      );
+      if (hasClearOcr) {
+        await dispatchMessage('', processed, { clearPending: true });
+      }
+    })();
+  }, [pendingReceiptLaunch]);
+
+  const toastLiftPx = useFloatingToastLift();
 
   if (!assistantEnabled) {
     return null;
@@ -762,14 +1074,14 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
           key="skei-assistant-trigger"
           type="button"
           initial={{ opacity: 0, scale: 0.9, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
+          animate={{ opacity: 1, scale: 1, y: -toastLiftPx }}
           exit={{ opacity: 0, scale: 0.9, y: 12 }}
           whileHover={{ scale: 1.03 }}
           whileTap={{ scale: 0.94 }}
           transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.8 }}
           onClick={() => setIsOpen(true)}
-          aria-label="Open Skei Assistant"
-          title="Open Skei AI Assistant"
+          aria-label={isIt ? 'Apri Assistente Skei' : 'Open Skei Assistant'}
+          title={isIt ? 'Apri Assistente IA Skei' : 'Open Skei AI Assistant'}
           className={`fixed z-40 flex items-center justify-center gap-2 bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 shadow-lg border border-zinc-800/40 dark:border-zinc-300/40 cursor-pointer ${
             isTouchDevice
               ? 'bottom-[calc(env(safe-area-inset-bottom,0px)+5.75rem)] right-4 w-12 h-12 rounded-2xl'
@@ -777,7 +1089,11 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
           }`}
         >
           <MessageSquare className="w-5 h-5 shrink-0" />
-          {!isTouchDevice && <span className="text-xs font-semibold whitespace-nowrap">Assistant</span>}
+          {!isTouchDevice && (
+            <span className="text-xs font-semibold whitespace-nowrap">
+              {isIt ? 'Assistente' : 'Assistant'}
+            </span>
+          )}
         </motion.button>
       )}
     </AnimatePresence>
@@ -839,7 +1155,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
             className={
               isTouchDevice
                 ? 'relative w-full h-[86dvh] max-h-[92dvh] rounded-t-[32px] bg-white dark:bg-zinc-900 border-t border-zinc-200/90 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden pb-safe pointer-events-auto'
-                : 'fixed top-4 right-4 bottom-4 w-[420px] max-w-[calc(100vw-2rem)] rounded-3xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl border border-zinc-200/90 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden pointer-events-auto'
+                : 'fixed bottom-5 right-5 w-[400px] max-w-[calc(100vw-2rem)] h-[540px] max-h-[calc(100vh-2.5rem)] rounded-3xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl border border-zinc-200/90 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden pointer-events-auto'
             }
           >
             {/* Mobile Pull-Down Handle matching SettingsModal */}
@@ -858,13 +1174,15 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                   className="absolute inset-0 z-30 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center pointer-events-none"
                 >
                   <div className="w-12 h-12 rounded-2xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center mb-3 shadow-sm">
-                    <ImagePlus className="w-6 h-6" />
+                    <ScanLine className="w-6 h-6" />
                   </div>
                   <p className="text-sm font-bold text-zinc-950 dark:text-white">
-                    Drop receipt or expense list
+                    {isIt ? 'Rilascia scontrino o elenco spese' : 'Drop receipt or expense list'}
                   </p>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                    Release to extract amounts, dates, and categories
+                    {isIt
+                      ? 'Rilascia per estrarre importi, date e categorie'
+                      : 'Release to extract amounts, dates, and categories'}
                   </p>
                 </motion.div>
               )}
@@ -879,10 +1197,10 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                   </div>
                   <div className="min-w-0">
                     <h2 className="text-sm font-bold text-zinc-950 dark:text-white leading-tight truncate">
-                      Skei Assistant
+                      {isIt ? 'Assistente Skei' : 'Skei Assistant'}
                     </h2>
                     <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      <span>Session memory</span>
+                      <span>{isIt ? 'Memoria sessione' : 'Session memory'}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
                         {ledger.formatCurrency(ledger.totalNetWorth, ledger.mainCurrency)}
@@ -897,18 +1215,18 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                       type="button"
                       onClick={handleClearSession}
                       className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap"
-                      title="Clear session conversation"
+                      title={isIt ? 'Svuota conversazione della sessione' : 'Clear session conversation'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Clear</span>
+                      <span>{isIt ? 'Pulisci' : 'Clear'}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={handleCloseDrawer}
                     className="min-h-[40px] min-w-[40px] rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 flex items-center justify-center transition-all cursor-pointer"
-                    aria-label="Close Assistant"
-                    title="Close"
+                    aria-label={isIt ? 'Chiudi Assistente' : 'Close Assistant'}
+                    title={isIt ? 'Chiudi' : 'Close'}
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -930,7 +1248,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                       role="tablist"
                       aria-label="Model depth mode"
                     >
-                      {MODE_OPTIONS.map((opt) => {
+                      {modeOptions.map((opt) => {
                         const active = mode === opt.id;
                         return (
                           <button
@@ -963,109 +1281,60 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
               </AnimatePresence>
             </div>
 
-            {/* Active Live Voice Status Bar */}
-            <AnimatePresence initial={false}>
-              {isVoiceActive && (
-                <motion.div
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="px-4 py-2.5 bg-zinc-50 dark:bg-zinc-800/60 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between gap-3 shrink-0"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="flex items-end gap-0.5 h-4 shrink-0" aria-hidden="true">
-                      {[0.4, 0.85, 0.6, 1, 0.5].map((scale, idx) => {
-                        const heightPx =
-                          voiceState === 'speaking'
-                            ? 10 + (idx % 2) * 5
-                            : Math.max(3, Math.round(3 + micLevel * 13 * scale));
-                        return (
-                          <span
-                            key={idx}
-                            style={{ height: `${heightPx}px` }}
-                            className={`w-1 rounded-full transition-all duration-75 ${
-                              voiceState === 'speaking'
-                                ? 'bg-indigo-600 dark:bg-indigo-400'
-                                : isMuted
-                                ? 'bg-zinc-300 dark:bg-zinc-600'
-                                : 'bg-emerald-600 dark:bg-emerald-400'
-                            }`}
-                          />
-                        );
-                      })}
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 block truncate">
-                        {voiceState === 'connecting'
-                          ? 'Connecting live voice…'
-                          : voiceState === 'speaking'
-                          ? 'Assistant speaking'
-                          : isMuted
-                          ? 'Microphone muted'
-                          : 'Listening'}
-                      </span>
-                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400 block truncate">
-                        gemini-3.8-live · Speak naturally
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={toggleMute}
-                      className={`min-h-[36px] min-w-[36px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 border transition-all active:scale-95 cursor-pointer ${
-                        isMuted
-                          ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                          : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                      }`}
-                      title={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-                    >
-                      {isMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                      <span>{isMuted ? 'Muted' : 'Mute'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={stopSession}
-                      className="min-h-[36px] px-2.5 rounded-xl text-xs font-semibold bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 active:scale-95 flex items-center gap-1 transition-all cursor-pointer"
-                    >
-                      <Square className="w-3 h-3 fill-current" />
-                      <span>End</span>
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {/* Link to AI Usage in Settings */}
+            {onOpenUsageSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleCloseDrawer();
+                  onOpenUsageSettings();
+                }}
+                className="w-full px-4 py-2 border-b border-zinc-100 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60 flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors shrink-0 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <BarChart3 className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
+                  <span>{isIt ? 'Utilizzo IA giornaliero' : 'Daily AI usage'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
+                  <span>{isIt ? 'Impostazioni' : 'Settings'}</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </span>
+              </button>
+            )}
 
             {/* Scrollable Thread */}
             <div
               ref={scrollContainerRef}
-              className="flex-1 overflow-y-auto px-4 py-4 space-y-4 overscroll-contain"
+              className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5 overscroll-contain"
             >
               {messages.length === 0 ? (
                 <motion.div
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                  className="h-full flex flex-col justify-center py-6 space-y-5"
+                  className="min-h-full flex flex-col justify-start sm:justify-center py-1 space-y-3"
                 >
-                  <div className="space-y-1.5">
-                    <h3 className="text-base font-bold text-zinc-950 dark:text-white tracking-tight">
-                      Ask, scan a receipt, or log by voice
+                  <div className="space-y-1">
+                    <h3 className="text-[15px] font-bold text-zinc-950 dark:text-white tracking-tight">
+                      {isIt
+                        ? 'Chiedi, incolla o registra'
+                        : 'Ask, paste, or log'}
                     </h3>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                      Query balances, upload a receipt or expense list photo for OCR, or tap Voice to talk in real time.
+                      {isIt
+                        ? 'Controlla i saldi, scansiona uno scontrino o usa la modalità vocale per parlare in tempo reale.'
+                        : 'Query balances, scan a receipt or list, or tap Voice mode to talk in real time.'}
                     </p>
                   </div>
 
-                  <div className="space-y-2">
-                    {STARTER_PROMPTS.map((prompt) => (
+                  <div className="space-y-1.5">
+                    {starterPrompts.map((prompt) => (
                       <button
                         key={prompt}
                         type="button"
+                        disabled={cooldownSeconds > 0 || isSending}
                         onClick={() => void sendMessage(prompt)}
-                        className="w-full text-left px-3.5 py-2.5 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-800/40 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.99] text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-all cursor-pointer min-h-[44px] flex items-center justify-between gap-2"
+                        className="w-full text-left px-3.5 py-2 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-800/40 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-all cursor-pointer min-h-[40px] flex items-center justify-between gap-2"
                       >
                         <span className="truncate">{prompt}</span>
                         <span className="text-zinc-400 shrink-0">→</span>
@@ -1074,11 +1343,15 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                     <button
                       type="button"
                       onClick={() => imageInputRef.current?.click()}
-                      className="w-full text-left px-3.5 py-2.5 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 active:scale-[0.99] text-xs font-semibold text-zinc-900 dark:text-zinc-100 transition-all cursor-pointer min-h-[44px] flex items-center justify-between gap-2"
+                      className="w-full text-left px-3.5 py-2 rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800/70 active:scale-[0.99] text-xs font-semibold text-zinc-900 dark:text-zinc-100 transition-all cursor-pointer min-h-[40px] flex items-center justify-between gap-2"
                     >
                       <span className="flex items-center gap-2 truncate">
-                        <ImagePlus className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
-                        <span>Scan receipt or expense list photo</span>
+                        <ScanLine className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                        <span>
+                          {isIt
+                            ? 'Scansiona scontrino o lista spese'
+                            : 'Scan receipt or expense list'}
+                        </span>
                       </span>
                       <span className="text-zinc-400 shrink-0">→</span>
                     </button>
@@ -1089,9 +1362,11 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                   const isUser = msg.role === 'user';
                   const timeStr = formatTime24(new Date(msg.timestamp));
                   const metaLine = !isUser && showAdvancedSelector
-                    ? formatTierMeta(msg.tier, msg.modelLabel)
+                    ? formatTierMeta(msg.tier, msg.modelLabel, isIt)
                     : !isUser && msg.source === 'voice'
-                    ? 'Voice'
+                    ? isIt
+                      ? 'Voce'
+                      : 'Voice'
                     : '';
 
                   return (
@@ -1118,7 +1393,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                                 key={img.id}
                                 className="px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px] text-zinc-600 dark:text-zinc-300 flex items-center gap-1.5"
                               >
-                                <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                                <ScanLine className="w-3.5 h-3.5 shrink-0" />
                                 <span className="truncate max-w-[140px]">{img.name}</span>
                               </div>
                             )
@@ -1145,99 +1420,278 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                           ) : (
                             <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              <span>{toolStatus || 'Thinking…'}</span>
+                              <span>{toolStatus || (isIt ? 'Elaborazione…' : 'Thinking…')}</span>
                             </div>
                           )}
                         </div>
                       )}
 
-                      {/* Inline Ledger Action Cards */}
+                      {/* Inline Ledger Action Cards (with Expandable Stacked Sub-Items Preview) */}
                       {msg.actionCards && msg.actionCards.length > 0 && (
-                        <div className="w-full max-w-[92%] space-y-1.5">
-                          {msg.actionCards.map((card) => (
-                            <motion.div
-                              key={card.id}
-                              initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                              animate={{ opacity: 1, y: 0, scale: 1 }}
-                              transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-                              className={`p-3 rounded-2xl border border-zinc-200/90 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-2xs flex items-center justify-between gap-2.5 transition-opacity ${
-                                card.undone ? 'opacity-55' : ''
-                              }`}
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-full max-w-[94%] space-y-1.5">
+                          {msg.actionCards.map((card) => {
+                            const subItemsList = card.subItems || [];
+                            const subCount = subItemsList.length || card.subItemCount || 0;
+                            const isStacked = subCount > 0;
+                            const isExpanded = Boolean(expandedCardIds[card.id]);
+                            const toggleExpand = () => {
+                              if (subItemsList.length === 0) return;
+                              setExpandedCardIds((prev) => ({
+                                ...prev,
+                                [card.id]: !prev[card.id],
+                              }));
+                            };
+
+                            return (
+                              <motion.div
+                                key={card.id}
+                                initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                                className={`rounded-2xl border border-zinc-200/90 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-2xs overflow-hidden transition-opacity ${
+                                  card.undone ? 'opacity-55' : ''
+                                }`}
+                              >
                                 <div
-                                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                                    card.type === 'income'
-                                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400'
-                                      : card.type === 'transfer'
-                                      ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400'
-                                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200'
+                                  onClick={subItemsList.length > 0 ? toggleExpand : undefined}
+                                  className={`p-3 flex items-center justify-between gap-2.5 ${
+                                    subItemsList.length > 0
+                                      ? 'cursor-pointer hover:bg-zinc-50/70 dark:hover:bg-zinc-800/35 transition-colors'
+                                      : ''
                                   }`}
                                 >
-                                  {card.type === 'income' ? (
-                                    <ArrowDownLeft className="w-4 h-4" />
-                                  ) : card.type === 'transfer' ? (
-                                    <ArrowRightLeft className="w-4 h-4" />
-                                  ) : (
-                                    <ArrowUpRight className="w-4 h-4" />
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                    <div
+                                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                                        card.type === 'income'
+                                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400'
+                                          : card.type === 'transfer'
+                                          ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400'
+                                          : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200'
+                                      }`}
+                                    >
+                                      {isStacked ? (
+                                        <Layers className="w-4 h-4" />
+                                      ) : card.type === 'income' ? (
+                                        <ArrowDownLeft className="w-4 h-4" />
+                                      ) : card.type === 'transfer' ? (
+                                        <ArrowRightLeft className="w-4 h-4" />
+                                      ) : (
+                                        <ArrowUpRight className="w-4 h-4" />
+                                      )}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-bold text-zinc-950 dark:text-white truncate">
+                                          {card.note}
+                                        </span>
+                                        <span className="font-mono text-xs font-bold tabular-nums text-zinc-950 dark:text-white shrink-0">
+                                          {card.type === 'income' ? '+' : card.type === 'expense' ? '-' : ''}
+                                          {ledger.formatCurrency(card.amount, card.currency)}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                                        <span>
+                                          {card.undone
+                                            ? isIt
+                                              ? 'Annullato'
+                                              : 'Reverted'
+                                            : card.action === 'updated'
+                                            ? isIt
+                                              ? 'Aggiornato'
+                                              : 'Updated'
+                                            : card.action === 'transfer'
+                                            ? `${card.accountName} → ${card.toAccountName}`
+                                            : isIt
+                                            ? 'Registrato'
+                                            : 'Logged'}
+                                          {card.action !== 'transfer' && ` · ${card.accountName}`}
+                                        </span>
+                                        {card.categoryName && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="text-zinc-700 dark:text-zinc-300 font-medium">
+                                              {card.categoryName}
+                                              {card.subcategoryName && (
+                                                <span className="text-zinc-500 dark:text-zinc-400 font-normal">
+                                                  {' › '}
+                                                  {card.subcategoryName}
+                                                </span>
+                                              )}
+                                            </span>
+                                          </>
+                                        )}
+                                        {subCount > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            {subItemsList.length > 0 ? (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  toggleExpand();
+                                                }}
+                                                aria-expanded={isExpanded}
+                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-semibold transition-colors cursor-pointer"
+                                              >
+                                                <span className="tabular-nums">
+                                                  {subCount}{' '}
+                                                  {isIt
+                                                    ? subCount === 1
+                                                      ? 'voce'
+                                                      : 'voci'
+                                                    : subCount === 1
+                                                    ? 'item'
+                                                    : 'items'}
+                                                </span>
+                                                <ChevronDown
+                                                  className={`w-2.5 h-2.5 transition-transform duration-150 ${
+                                                    isExpanded ? 'rotate-180' : ''
+                                                  }`}
+                                                />
+                                              </button>
+                                            ) : (
+                                              <span className="tabular-nums">
+                                                {subCount}{' '}
+                                                {isIt
+                                                  ? subCount === 1
+                                                    ? 'voce'
+                                                    : 'voci'
+                                                  : subCount === 1
+                                                  ? 'item'
+                                                  : 'items'}
+                                              </span>
+                                            )}
+                                          </>
+                                        )}
+                                        {card.locationName && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span
+                                              className="inline-flex items-center gap-0.5 text-sky-700 dark:text-sky-400 font-medium max-w-[140px] truncate"
+                                              title={card.locationAddress || card.locationName}
+                                            >
+                                              <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                              <span className="truncate">{card.locationName}</span>
+                                            </span>
+                                          </>
+                                        )}
+                                        <span aria-hidden="true">·</span>
+                                        <span>{formatShortDate(card.date, ledger.language)}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {!card.undone && (
+                                    <div
+                                      className="flex items-center gap-1 shrink-0"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => handleInspectActionCard(card.transactionId)}
+                                        className="p-1.5 rounded-xl text-zinc-500 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer"
+                                        title={isIt ? 'Modifica movimento' : 'Edit movement'}
+                                        aria-label={isIt ? 'Modifica movimento' : 'Edit movement'}
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUndoActionCard(msg.id, card)}
+                                        className="p-1.5 rounded-xl text-zinc-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 active:scale-95 transition-all cursor-pointer"
+                                        title={isIt ? 'Annulla modifica' : 'Undo change'}
+                                        aria-label={isIt ? 'Annulla modifica' : 'Undo change'}
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
                                   )}
                                 </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-bold text-zinc-950 dark:text-white truncate">
-                                      {card.note}
-                                    </span>
-                                    <span className="font-mono text-xs font-bold tabular-nums text-zinc-950 dark:text-white shrink-0">
-                                      {card.type === 'income' ? '+' : card.type === 'expense' ? '-' : ''}
-                                      {ledger.formatCurrency(card.amount, card.currency)}
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                                    {card.undone
-                                      ? 'Reverted'
-                                      : card.action === 'updated'
-                                      ? 'Updated'
-                                      : card.action === 'transfer'
-                                      ? `${card.accountName} → ${card.toAccountName}`
-                                      : 'Logged'}
-                                    {card.action !== 'transfer' && ` · ${card.accountName}`}
-                                    {card.categoryName && ` · ${card.categoryName}`}
-                                    {` · ${formatShortDate(card.date)}`}
-                                  </div>
-                                </div>
-                              </div>
 
-                              {!card.undone && (
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleInspectActionCard(card.transactionId)}
-                                    className="p-1.5 rounded-xl text-zinc-500 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer"
-                                    title="Edit movement"
-                                    aria-label="Edit movement"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUndoActionCard(msg.id, card)}
-                                    className="p-1.5 rounded-xl text-zinc-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 active:scale-95 transition-all cursor-pointer"
-                                    title="Undo change"
-                                    aria-label="Undo change"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              )}
-                            </motion.div>
-                          ))}
+                                <AnimatePresence initial={false}>
+                                  {subItemsList.length > 0 && isExpanded && (
+                                    <motion.div
+                                      key="card-subitems-preview"
+                                      initial={{ height: 0, opacity: 0 }}
+                                      animate={{ height: 'auto', opacity: 1 }}
+                                      exit={{ height: 0, opacity: 0 }}
+                                      transition={ACCORDION_TRANSITION}
+                                      className="overflow-hidden border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/35"
+                                    >
+                                      <div className="px-3 py-2 space-y-1.5">
+                                        {subItemsList.map((sub, idx) => {
+                                          const typeColor = getItemTypeColor(sub.itemType, idx);
+                                          return (
+                                            <div
+                                              key={sub.id || `${card.id}-sub-${idx}`}
+                                              className="flex items-start justify-between gap-2 text-[11.5px]"
+                                            >
+                                              <div className="flex items-start gap-2 min-w-0 flex-1">
+                                                <span
+                                                  className="w-2 h-2 rounded-full shrink-0 mt-1.5"
+                                                  style={{
+                                                    backgroundColor: sub.itemType ? typeColor : '#a1a1aa',
+                                                  }}
+                                                />
+                                                <div className="min-w-0 flex-1">
+                                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                                    <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                                                      {sub.name}
+                                                    </span>
+                                                    {sub.quantity && sub.quantity > 1 && (
+                                                      <span className="font-mono text-[10.5px] font-bold px-1 py-0.2 rounded bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 tabular-nums shrink-0">
+                                                        ×{sub.quantity}
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  {(sub.itemType || sub.categoryName || sub.owedPersonName) && (
+                                                    <div className="flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                                                      {sub.itemType && (
+                                                        <span className="font-medium" style={{ color: typeColor }}>
+                                                          {getLocalizedItemTypeLabel(sub.itemType, ledger.language)}
+                                                        </span>
+                                                      )}
+                                                      {sub.categoryName && (
+                                                        <span>
+                                                          {sub.itemType && '· '}
+                                                          {sub.categoryName}
+                                                        </span>
+                                                      )}
+                                                      {sub.owedPersonName && (
+                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 border border-amber-200/90 dark:border-amber-800/60 font-semibold">
+                                                          <Users className="w-2.5 h-2.5 text-amber-700 dark:text-amber-400 shrink-0" />
+                                                          <span>{sub.owedPersonName}</span>
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums shrink-0">
+                                                {ledger.formatCurrency(sub.amount, card.currency)}
+                                              </span>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    </motion.div>
+                                  )}
+                                </AnimatePresence>
+                              </motion.div>
+                            );
+                          })}
                         </div>
                       )}
 
                       {/* Unboxed Metadata Footer */}
                       <div className="px-1 text-[10.5px] text-zinc-400 dark:text-zinc-500 flex items-center gap-1.5">
                         {isUser ? (
-                          <span>{msg.source === 'voice' ? `Voice · ${timeStr}` : timeStr}</span>
+                          <span>
+                            {msg.source === 'voice'
+                              ? `${isIt ? 'Voce' : 'Voice'} · ${timeStr}`
+                              : timeStr}
+                          </span>
                         ) : (
                           <>
                             {metaLine && <span>{metaLine}</span>}
@@ -1269,25 +1723,34 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                   transition={{ duration: 0.16 }}
                   className="mx-4 mb-2 p-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 flex items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-200 shrink-0"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span className="truncate">{errorBanner}</span>
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span className="leading-snug break-words">{errorBanner}</span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {lastFailedTurn && (
+                    {cooldownSeconds > 0 && (
+                      <span className="font-mono text-[11px] tabular-nums px-1.5 text-amber-800 dark:text-amber-300">
+                        {cooldownSeconds}s
+                      </span>
+                    )}
+                    {lastFailedTurn && cooldownSeconds === 0 && (
                       <button
                         type="button"
-                        onClick={() => void sendMessage(lastFailedTurn.text, lastFailedTurn.images)}
+                        onClick={() =>
+                          void sendMessage(lastFailedTurn.text, lastFailedTurn.images, {
+                            sendImageOnce: lastFailedTurn.sendImageOnce,
+                          })
+                        }
                         className="px-2.5 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-semibold text-[11px] transition-all cursor-pointer"
                       >
-                        Retry
+                        {isIt ? 'Riprova' : 'Retry'}
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => setErrorBanner(null)}
                       className="p-1 rounded-xl hover:bg-amber-200/60 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
-                      aria-label="Dismiss error"
+                      aria-label={isIt ? 'Chiudi errore' : 'Dismiss error'}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -1296,7 +1759,55 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
               )}
             </AnimatePresence>
 
-            {/* Pending Image OCR Thumbnails */}
+            {/* Low-Confidence Image Resend Fallback After Send (Credit Warning) */}
+            <AnimatePresence>
+              {lowConfidenceTurn && pendingImages.length === 0 && !isSending && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 6 }}
+                  transition={{ duration: 0.16 }}
+                  className="mx-4 mb-2 px-3 py-2.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 flex items-center justify-between gap-2.5 text-xs shrink-0"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <span className="block font-medium text-amber-950 dark:text-amber-100">
+                      {isIt
+                        ? 'La foto non era del tutto leggibile. Vuoi inviare la foto direttamente all’IA?'
+                        : 'The photo was not fully clear. Send the photo directly to the AI?'}
+                    </span>
+                    <span className="block text-[10.5px] text-amber-800/90 dark:text-amber-300/90">
+                      {isIt
+                        ? 'Attenzione: inviare la foto usa più crediti IA giornalieri.'
+                        : 'Heads up: sending the photo uses more of your daily AI credits.'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={cooldownSeconds > 0}
+                      onClick={() =>
+                        void sendMessage(lowConfidenceTurn.text, lowConfidenceTurn.images, {
+                          sendImageOnce: true,
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 font-semibold text-[11px] hover:bg-zinc-800 dark:hover:bg-zinc-200 disabled:opacity-40 transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      {isIt ? 'Invia foto' : 'Send photo'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLowConfidenceTurn(null)}
+                      className="p-1 rounded-lg text-amber-700/70 dark:text-amber-300/70 hover:text-amber-950 dark:hover:text-amber-100 cursor-pointer"
+                      aria-label={isIt ? 'Chiudi opzione foto' : 'Dismiss photo option'}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Pending Image Thumbnails (Silent background prep; credit warning shown only if unreadable) */}
             <AnimatePresence>
               {(pendingImages.length > 0 || isPreparingImages) && (
                 <motion.div
@@ -1304,7 +1815,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                   transition={{ duration: 0.16 }}
-                  className="px-3.5 pt-2.5 border-t border-zinc-100 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shrink-0"
+                  className="px-3.5 pt-2.5 pb-1.5 border-t border-zinc-100 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shrink-0 space-y-2"
                 >
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
                     {pendingImages.map((img) => (
@@ -1320,12 +1831,17 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                           alt={img.name}
                           className="w-14 h-14 object-cover rounded-2xl border border-zinc-200 dark:border-zinc-700"
                         />
+                        {img.ocrStatus === 'scanning' && (
+                          <div className="absolute inset-0 rounded-2xl bg-zinc-950/55 flex items-center justify-center">
+                            <Loader2 className="w-4 h-4 animate-spin text-white" />
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
                             setPendingImages((prev) => prev.filter((p) => p.id !== img.id))
                           }
-                          aria-label={`Remove ${img.name}`}
+                          aria-label={isIt ? `Rimuovi ${img.name}` : `Remove ${img.name}`}
                           className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shadow-sm hover:scale-105 active:scale-95 transition-transform cursor-pointer"
                         >
                           <X className="w-3 h-3" />
@@ -1338,6 +1854,45 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
                       </div>
                     )}
                   </div>
+
+                  {pendingImages.some((img) => img.ocrStatus === 'scanning') ? (
+                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                      <span>
+                        {isIt ? 'Preparazione foto…' : 'Preparing photo…'}
+                      </span>
+                    </div>
+                  ) : pendingImages.some(
+                      (img) =>
+                        img.ocr?.isLowQuality ||
+                        img.ocrStatus === 'error' ||
+                        (img.ocrStatus === 'done' && !img.ocr?.text?.trim())
+                    ) ? (
+                    <div className="flex items-center justify-between gap-2.5 text-[11px] bg-amber-50/80 dark:bg-amber-950/35 px-2.5 py-2 rounded-xl border border-amber-200/80 dark:border-amber-800/60">
+                      <div className="min-w-0">
+                        <span className="block font-medium text-amber-950 dark:text-amber-100">
+                          {isIt
+                            ? 'Foto difficile da leggere. Vuoi inviarla direttamente all’IA?'
+                            : 'Photo is hard to read. Send the photo directly to the AI?'}
+                        </span>
+                        <span className="block text-[10px] text-amber-800/90 dark:text-amber-300/90">
+                          {isIt
+                            ? 'Usa più crediti IA giornalieri.'
+                            : 'Uses more of your daily AI credits.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isSending || cooldownSeconds > 0}
+                        onClick={() =>
+                          void sendMessage(undefined, pendingImages, { sendImageOnce: true })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 font-semibold hover:bg-zinc-800 dark:hover:bg-zinc-200 disabled:opacity-40 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {isIt ? 'Invia foto' : 'Send photo'}
+                      </button>
+                    </div>
+                  ) : null}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1354,67 +1909,237 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
 
             {/* Composer */}
             <div className="p-3 border-t border-zinc-100 dark:border-zinc-800 bg-white dark:bg-zinc-900 shrink-0">
-              <div className="flex items-end gap-1.5 bg-zinc-100/90 dark:bg-zinc-800/80 rounded-2xl p-1.5 border border-zinc-200/60 dark:border-zinc-700/60">
-                <button
-                  type="button"
-                  onClick={handleToggleVoice}
-                  aria-label={isVoiceActive ? 'Stop live voice' : 'Start live voice conversation'}
-                  title={isVoiceActive ? 'Stop live voice' : 'Talk with gemini-3.8-live'}
-                  className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center shrink-0 transition-all active:scale-95 cursor-pointer ${
-                    isVoiceActive
-                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                      : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700'
-                  }`}
-                >
-                  {isVoiceActive ? (
-                    <AudioLines className="w-4 h-4" />
+              {isVoiceActive ? (
+                <div className="flex items-center justify-between gap-2 bg-zinc-100/90 dark:bg-zinc-800/80 rounded-2xl p-1.5 pl-3 border border-emerald-500/40 dark:border-emerald-400/35 min-h-[56px]">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="flex items-end gap-0.5 h-4 shrink-0" aria-hidden="true">
+                      {[0.4, 0.85, 0.6, 1, 0.5].map((scale, idx) => {
+                        const heightPx =
+                          voiceState === 'speaking'
+                            ? 10 + (idx % 2) * 5
+                            : Math.max(3, Math.round(3 + micLevel * 13 * scale));
+                        return (
+                          <span
+                            key={idx}
+                            style={{ height: `${heightPx}px` }}
+                            className={`w-1 rounded-full transition-all duration-75 ${
+                              voiceState === 'speaking'
+                                ? 'bg-indigo-600 dark:bg-indigo-400'
+                                : isMuted
+                                ? 'bg-zinc-300 dark:bg-zinc-600'
+                                : 'bg-emerald-600 dark:bg-emerald-400'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="min-w-0 flex items-center gap-1.5 text-xs">
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                        {voiceState === 'connecting'
+                          ? isIt
+                            ? 'Connessione…'
+                            : 'Connecting…'
+                          : voiceState === 'speaking'
+                          ? isIt
+                            ? 'Assistente parla'
+                            : 'Speaking'
+                          : isMuted
+                          ? isIt
+                            ? 'Muto'
+                            : 'Muted'
+                          : isIt
+                          ? 'In ascolto'
+                          : 'Listening'}
+                      </span>
+                      <span aria-hidden="true" className="text-zinc-400">
+                        ·
+                      </span>
+                      <span className="font-mono text-[11px] tabular-nums font-semibold text-zinc-600 dark:text-zinc-300 shrink-0">
+                        {formatElapsedClock(voiceSecondsElapsed)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      aria-label={
+                        isMuted
+                          ? isIt
+                            ? 'Riattiva microfono'
+                            : 'Unmute microphone'
+                          : isIt
+                          ? 'Silenzia microfono'
+                          : 'Mute microphone'
+                      }
+                      title={
+                        isMuted
+                          ? isIt
+                            ? 'Riattiva microfono'
+                            : 'Unmute microphone'
+                          : isIt
+                          ? 'Silenzia microfono'
+                          : 'Mute microphone'
+                      }
+                      className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center transition-all active:scale-95 cursor-pointer border ${
+                        isMuted
+                          ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                          : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 border-zinc-200/80 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={stopSession}
+                      aria-label={isIt ? 'Termina modalità vocale' : 'End voice mode'}
+                      title={isIt ? 'Termina modalità vocale' : 'End voice mode'}
+                      className="min-h-[42px] min-w-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white active:scale-95 flex items-center justify-center shrink-0 transition-all cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-end gap-1.5 bg-zinc-100/90 dark:bg-zinc-800/80 rounded-2xl p-1.5 border border-zinc-200/60 dark:border-zinc-700/60">
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    disabled={isSending || pendingImages.length >= MAX_IMAGES_PER_MESSAGE}
+                    aria-label={isIt ? 'Scansiona scontrino o lista' : 'Scan receipt or list'}
+                    title={
+                      isIt
+                        ? 'Scansiona scontrino o lista spese'
+                        : 'Scan receipt or expense list'
+                    }
+                    className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center shrink-0 transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                  </button>
+
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    onPaste={handleComposerPaste}
+                    placeholder={
+                      cooldownSeconds > 0
+                        ? isIt
+                          ? `Attendi ${cooldownSeconds}s…`
+                          : `Wait ${cooldownSeconds}s…`
+                        : isTranscribing
+                        ? isIt
+                          ? 'Trascrizione…'
+                          : 'Transcribing…'
+                        : isDictating
+                        ? isIt
+                          ? 'In ascolto…'
+                          : 'Listening…'
+                        : pendingImages.length > 0
+                        ? isIt
+                          ? 'Aggiungi nota…'
+                          : 'Add note…'
+                        : isIt
+                        ? 'Chiedi o incolla…'
+                        : 'Ask or paste…'
+                    }
+                    className="flex-1 bg-transparent px-1.5 py-2.5 text-[13.5px] text-zinc-950 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none resize-none max-h-[120px] min-w-0"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={toggleDictation}
+                    disabled={isSending || isTranscribing || cooldownSeconds > 0}
+                    aria-label={
+                      isDictating
+                        ? isIt
+                          ? 'Ferma dettatura'
+                          : 'Stop dictation'
+                        : isIt
+                        ? 'Detta messaggio'
+                        : 'Dictate message'
+                    }
+                    title={
+                      isDictating
+                        ? isIt
+                          ? 'Ferma dettatura'
+                          : 'Stop dictation'
+                        : isIt
+                        ? 'Detta messaggio'
+                        : 'Dictate message'
+                    }
+                    className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center shrink-0 transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isDictating
+                        ? 'bg-rose-600 text-white hover:bg-rose-700'
+                        : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700'
+                    }`}
+                  >
+                    {isTranscribing ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  {inputText.trim().length > 0 ||
+                  pendingImages.length > 0 ||
+                  isSending ||
+                  cooldownSeconds > 0 ? (
+                    <button
+                      type="button"
+                      disabled={
+                        isSending ||
+                        cooldownSeconds > 0 ||
+                        pendingImages.some((img) => img.ocrStatus === 'scanning')
+                      }
+                      onClick={() => void sendMessage()}
+                      aria-label={isIt ? 'Invia messaggio' : 'Send message'}
+                      title={
+                        cooldownSeconds > 0
+                          ? isIt
+                            ? `Disponibile tra ${cooldownSeconds}s`
+                            : `Available in ${cooldownSeconds}s`
+                          : isIt
+                          ? 'Invia messaggio'
+                          : 'Send message'
+                      }
+                      className="min-h-[42px] min-w-[42px] rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 hover:bg-zinc-800 dark:hover:bg-zinc-200 active:scale-95 flex items-center justify-center shrink-0 transition-all cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {isSending ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : cooldownSeconds > 0 ? (
+                        <span className="font-mono text-[11px] tabular-nums font-bold">
+                          {cooldownSeconds}
+                        </span>
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                    </button>
                   ) : (
-                    <Mic className="w-4 h-4" />
+                    <button
+                      type="button"
+                      onClick={handleToggleVoice}
+                      aria-label={
+                        isIt
+                          ? 'Avvia modalità vocale'
+                          : 'Start voice mode'
+                      }
+                      title={
+                        isIt
+                          ? 'Modalità vocale live'
+                          : 'Live voice mode'
+                      }
+                      className="min-h-[42px] min-w-[42px] rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 active:scale-95 flex items-center justify-center shrink-0 transition-all cursor-pointer"
+                    >
+                      <AudioLines className="w-4 h-4" />
+                    </button>
                   )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => imageInputRef.current?.click()}
-                  disabled={isSending || pendingImages.length >= MAX_IMAGES_PER_MESSAGE}
-                  aria-label="Import receipt or list image"
-                  title="Import receipt or expense list photo"
-                  className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center shrink-0 transition-all active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700"
-                >
-                  <ImagePlus className="w-4 h-4" />
-                </button>
-
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  onPaste={handleComposerPaste}
-                  placeholder={
-                    isVoiceActive
-                      ? 'Voice active, or type to switch…'
-                      : pendingImages.length > 0
-                      ? 'Add instructions (e.g. log to Revolut)…'
-                      : 'Ask, paste a receipt, or log…'
-                  }
-                  className="flex-1 bg-transparent px-1.5 py-2.5 text-[13.5px] text-zinc-950 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none resize-none max-h-[120px] min-w-0"
-                />
-
-                <button
-                  type="button"
-                  disabled={isSending || (!inputText.trim() && pendingImages.length === 0)}
-                  onClick={() => void sendMessage()}
-                  aria-label="Send message"
-                  className="min-h-[42px] min-w-[42px] rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 hover:bg-zinc-800 dark:hover:bg-zinc-200 active:scale-95 flex items-center justify-center shrink-0 transition-all cursor-pointer disabled:cursor-not-allowed"
-                >
-                  {isSending ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Send className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
+                </div>
+              )}
             </div>
           </motion.aside>
         </motion.div>
@@ -1430,6 +2155,7 @@ export const AIAssistantDrawer: React.FC<AIAssistantDrawerProps> = ({ hideTrigge
         isOpen={!!editingTx}
         onClose={() => setEditingTx(null)}
         transaction={editingTx}
+        zIndexClass="z-[110]"
       />
     </>
   );

@@ -21,6 +21,19 @@ export const SPRING_MODAL = {
   mass: 0.82,
 };
 
+export const SPRING_LIST = {
+  type: 'spring' as const,
+  stiffness: 460,
+  damping: 32,
+  mass: 0.85,
+};
+
+export const SPRING_TAP = {
+  type: 'spring' as const,
+  stiffness: 520,
+  damping: 24,
+};
+
 export const BACKDROP_TRANSITION = {
   duration: 0.16,
   ease: EASE_SETTLE,

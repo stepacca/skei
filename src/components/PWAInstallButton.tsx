@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useLedger } from '../context/LedgerContext';
 import { Download, Share2, PlusSquare, X } from 'lucide-react';
 import { BACKDROP_TRANSITION, SPRING_MODAL } from '../utils/motion';
 
@@ -8,6 +9,8 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
   variant = 'header',
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { language, mainCurrencySymbol } = useLedger();
+  const isIt = language === 'it';
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   useEffect(() => {
@@ -38,14 +41,18 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
               <Download className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <span className="font-semibold text-sm text-zinc-950 dark:text-white block">Install Skei App</span>
+              <span className="font-semibold text-sm text-zinc-950 dark:text-white block">
+                {isIt ? 'Installa app Skei' : 'Install Skei App'}
+              </span>
               <span className="text-xs text-zinc-500 dark:text-zinc-400 block truncate">
-                Add to your home screen for full-screen offline use
+                {isIt
+                  ? 'Aggiungi alla schermata Home per usarla a schermo intero anche offline'
+                  : 'Add to your home screen for full-screen offline use'}
               </span>
             </div>
           </div>
           <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-xl group-hover:bg-zinc-950 group-hover:text-white dark:group-hover:bg-zinc-100 dark:group-hover:text-zinc-950 transition-colors shrink-0">
-            Install
+            {isIt ? 'Installa' : 'Install'}
           </span>
         </button>
       );
@@ -55,10 +62,10 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
       <button
         onClick={install}
         className="inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-xl transition-colors border border-zinc-200/50 dark:border-zinc-800 shadow-2xs shrink-0 cursor-pointer"
-        title="Install Skei as an app"
+        title={isIt ? 'Installa Skei come app' : 'Install Skei as an app'}
       >
         <Download className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400 shrink-0" />
-        <span className="hidden xl:inline">Install</span>
+        <span className="hidden xl:inline">{isIt ? 'Installa' : 'Install'}</span>
       </button>
     );
   }
@@ -78,24 +85,28 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
                 <Download className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <span className="font-semibold text-sm text-zinc-950 dark:text-white block">Install on iPhone / iPad</span>
+                <span className="font-semibold text-sm text-zinc-950 dark:text-white block">
+                  {isIt ? 'Installa su iPhone / iPad' : 'Install on iPhone / iPad'}
+                </span>
                 <span className="text-xs text-zinc-500 dark:text-zinc-400 block truncate">
-                  Open full-screen without Safari browser bars
+                  {isIt
+                    ? 'Apri a schermo intero senza le barre di Safari'
+                    : 'Open full-screen without Safari browser bars'}
                 </span>
               </div>
             </div>
             <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-xl group-hover:bg-zinc-950 group-hover:text-white dark:group-hover:bg-zinc-100 dark:group-hover:text-zinc-950 transition-colors shrink-0">
-              How-To
+              {isIt ? 'Guida' : 'How-To'}
             </span>
           </button>
         ) : (
           <button
             onClick={() => setShowIOSGuide(true)}
             className="inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 rounded-xl transition-colors border border-zinc-200/50 dark:border-zinc-800 shrink-0 cursor-pointer"
-            title="Install on iPhone / iPad"
+            title={isIt ? 'Installa su iPhone / iPad' : 'Install on iPhone / iPad'}
           >
             <Download className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-            <span className="hidden xl:inline">Install</span>
+            <span className="hidden xl:inline">{isIt ? 'Installa' : 'Install'}</span>
           </button>
         )}
 
@@ -125,18 +136,26 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
                   className="absolute top-4 right-4 p-1.5 text-zinc-400 hover:text-zinc-950 dark:hover:text-white rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                  aria-label="Close"
+                  aria-label={isIt ? 'Chiudi' : 'Close'}
                 >
                   <X className="w-4 h-4" />
                 </button>
 
                 <div className="flex items-center gap-2.5 mb-3">
-                  <div className="w-8 h-8 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center text-sm font-bold font-mono">
-                    €
+                  <div
+                    className={`w-8 h-8 rounded-xl bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center font-bold font-mono ${
+                      mainCurrencySymbol.length > 2 ? 'text-[10px]' : mainCurrencySymbol.length > 1 ? 'text-xs' : 'text-sm'
+                    }`}
+                  >
+                    {mainCurrencySymbol}
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-zinc-950 dark:text-white">Install Skei on iOS</h3>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Add to your Home Screen</p>
+                    <h3 className="text-sm font-bold text-zinc-950 dark:text-white">
+                      {isIt ? 'Installa Skei su iOS' : 'Install Skei on iOS'}
+                    </h3>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {isIt ? 'Aggiungi alla schermata Home' : 'Add to your Home Screen'}
+                    </p>
                   </div>
                 </div>
 
@@ -146,7 +165,15 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
                       <Share2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                     </div>
                     <span>
-                      1. Tap the <strong>Share</strong> button at the bottom of Safari.
+                      {isIt ? (
+                        <>
+                          1. Tocca il pulsante <strong>Condividi</strong> in basso su Safari.
+                        </>
+                      ) : (
+                        <>
+                          1. Tap the <strong>Share</strong> button at the bottom of Safari.
+                        </>
+                      )}
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5">
@@ -154,7 +181,15 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
                       <PlusSquare className="w-3.5 h-3.5 text-zinc-800 dark:text-zinc-200" />
                     </div>
                     <span>
-                      2. Scroll down and tap <strong>Add to Home Screen</strong>.
+                      {isIt ? (
+                        <>
+                          2. Scorri verso il basso e tocca <strong>Aggiungi alla schermata Home</strong>.
+                        </>
+                      ) : (
+                        <>
+                          2. Scroll down and tap <strong>Add to Home Screen</strong>.
+                        </>
+                      )}
                     </span>
                   </div>
                 </div>
@@ -164,7 +199,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'header' | 'settings' | 'ban
                   onClick={() => setShowIOSGuide(false)}
                   className="w-full rounded-xl bg-zinc-950 dark:bg-zinc-100 py-2 text-xs font-semibold text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-all active:scale-[0.98] cursor-pointer"
                 >
-                  Got It
+                  {isIt ? 'Ho capito' : 'Got It'}
                 </button>
               </motion.div>
             </motion.div>

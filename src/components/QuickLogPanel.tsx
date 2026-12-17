@@ -1,32 +1,42 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, LayoutGroup, AnimatePresence } from 'motion/react';
+import { setFloatingToastLift } from '../utils/floatingToastSignal';
 import { useLedger } from '../context/LedgerContext';
 import { useTheme } from '../context/ThemeContext';
 import { useDeviceInput } from '../hooks/useDeviceInput';
 import { getIcon } from '../utils/icons';
 import { resolveAccountColor } from '../utils/colors';
-import { CategoryCustomizerModal } from './CategoryCustomizerModal';
-import { TagManageModal } from './TagManageModal';
-import { PersonManageModal } from './PersonManageModal';
+import type { SettingsOpenRequest } from './SettingsModal';
 import { TransactionEditModal } from './TransactionEditModal';
+import { DeleteMovementModal } from './DeleteMovementModal';
 import { CurrencyPickerModal } from './CurrencyPickerModal';
+import { SharedAvatarStack } from './SharedAvatarStack';
+import { EmojiGlyph } from './EmojiGlyph';
+import { BudgetProgressBar } from './BudgetProgressBar';
+import { formatSharedWithLabel, getSharedWithMembers } from '../utils/accountSharing';
 import { TransactionType, CategoryItem, Transaction, TransactionLocation, RateSource } from '../types';
 import { getSilentCurrentLocation, searchNearbyPlaces } from '../services/locationService';
 import { fetchHistoricalExchangeRate } from '../services/fxService';
 import { getCurrencySymbol, formatExchangeRate } from '../utils/currencies';
-import { normalizeDecimalInput, parseItalianNumber, numberToInputString, getLocalTodayDateString } from '../utils/format';
+import { normalizeDecimalInput, parseItalianNumber, numberToInputString, getLocalTodayDateString, round2, roundDecimalString } from '../utils/format';
+import {
+  TRANSLATIONS,
+  getLocalizedCategoryName,
+  getLocalizedSubcategoryName,
+} from '../utils/i18n';
 import { resolveAutoTransactionNote, isTransactionNoteAutoManaged } from '../utils/transactionNaming';
-import { EASE_SETTLE, BACKDROP_TRANSITION, SPRING_MODAL, ACCORDION_TRANSITION } from '../utils/motion';
+import { ParsedExpenseIntake, parseExpenseText, resolveAccountMatch } from '../utils/quickLogIntake';
+import { EASE_SETTLE, ACCORDION_TRANSITION } from '../utils/motion';
 import {
   Check,
   X,
   Plus,
-  Clock,
   Landmark,
   Pin,
   Tag as TagIcon,
   ChevronDown,
-  Settings,
+  ScanLine,
   Users,
   Sliders,
   MapPin,
@@ -35,6 +45,7 @@ import {
   RefreshCw,
   Edit2,
   AlertTriangle,
+  ClipboardPaste,
 } from 'lucide-react';
 
 interface QuickLogPanelProps {
@@ -42,7 +53,10 @@ interface QuickLogPanelProps {
   isModal?: boolean;
   onClose?: () => void;
   initialDate?: string;
-  openSettings?: (initialTab?: 'overview' | 'groups' | 'categories' | 'accounts' | 'people' | 'data') => void;
+  openSettings?: (target?: SettingsOpenRequest) => void;
+  onScanReceiptFiles?: (files: File[]) => void;
+  launchPrefill?: (ParsedExpenseIntake & { id: string }) | null;
+  onConsumeLaunchPrefill?: () => void;
 }
 
 export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
@@ -51,53 +65,85 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   onClose,
   initialDate,
   openSettings,
+  onScanReceiptFiles,
+  launchPrefill,
+  onConsumeLaunchPrefill,
 }) => {
+  const scanReceiptInputRef = useRef<HTMLInputElement>(null);
   const { isTouchDevice } = useDeviceInput();
   const { resolvedTheme } = useTheme();
   const {
+    currentUser,
     accounts,
     categoryGroups,
     transactions,
     people,
+    derivedSharedPeople,
     tags,
+    derivedSharedTags,
+    sharedCategoryMembers,
+    sharedSubcategoryMembers,
+    sharedTagMembers,
+    sharedPersonMembers,
     activeTagIds,
     toggleSessionTag,
     addTransaction,
     updateTransaction,
-    deleteTransaction,
+    undoNotice,
+    dismissUndoNotice,
     transferFunds,
     mainCurrency,
     mainCurrencySymbol,
     formatCurrency,
     formatEUR,
+    budgetSnapshot,
+    language,
   } = useLedger();
 
-  const [txType, setTxType] = useState<TransactionType>('expense');
+  const t = TRANSLATIONS[language];
+  const isIt = language === 'it';
 
-  // Tag & People management modals
-  const [isTagModalOpen, setIsTagModalOpen] = useState(false);
+  const [txType, setTxType] = useState<TransactionType>('expense');
 
   // POS Terminal Numpad: integer cents (450 = 4,50 €)
   const [cents, setCents] = useState<number>(0);
 
-  // Paid With Account (prioritize default account)
-  const defaultAccId = accounts.find(a => a.isDefault)?.id || accounts[0]?.id || '';
+  const visibleAccounts = useMemo(
+    () => accounts.filter(a => !a.isArchived && !a.isHiddenInQuickLog),
+    [accounts]
+  );
+
+  // Paid With Account (prioritize default account among visible Quick Log accounts)
+  const defaultAccId =
+    visibleAccounts.find(a => a.isDefault)?.id ||
+    visibleAccounts[0]?.id ||
+    accounts.find(a => !a.isArchived)?.id ||
+    '';
   const [selectedAccountId, setSelectedAccountId] = useState<string>(defaultAccId);
 
-  // Keep selectedAccountId synced if accounts load or default changes
+  // Keep selectedAccountId synced if accounts load, default changes, or selected account is hidden in Quick Log
   useEffect(() => {
-    const defaultAcc = accounts.find(a => a.isDefault) || accounts[0];
-    if (defaultAcc && (!selectedAccountId || !accounts.some(a => a.id === selectedAccountId))) {
-      setSelectedAccountId(defaultAcc.id);
+    if (visibleAccounts.length > 0) {
+      const preferredAcc = visibleAccounts.find(a => a.isDefault) || visibleAccounts[0];
+      if (!selectedAccountId || !visibleAccounts.some(a => a.id === selectedAccountId)) {
+        setSelectedAccountId(preferredAcc.id);
+      }
+    } else if (!selectedAccountId) {
+      const anyActive = accounts.find(a => !a.isArchived);
+      if (anyActive) setSelectedAccountId(anyActive.id);
     }
-  }, [accounts, selectedAccountId]);
+  }, [accounts, visibleAccounts, selectedAccountId]);
 
   // Single-use chip: Someone owes me for this (turns off automatically after 1 log)
   const [activeOwedPersonId, setActiveOwedPersonId] = useState<string | null>(null);
 
-  // Management modals
-  const [isCategoryManagerOpen, setIsCategoryManagerOpen] = useState(false);
-  const [isPersonModalOpen, setIsPersonModalOpen] = useState(false);
+  const navigateToSettings = (target: SettingsOpenRequest) => {
+    if (!openSettings) return;
+    if (isModal && onClose) {
+      onClose();
+    }
+    openSettings(target);
+  };
 
   // Quick edit modal for bottom toast
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
@@ -112,6 +158,28 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
 
   // Flash warning if category clicked when cents == 0
   const [zeroWarning, setZeroWarning] = useState(false);
+
+  // Smart Clipboard & Custom URL Intake state
+  const [intakeFeedback, setIntakeFeedback] = useState<string | null>(null);
+  const [isPasting, setIsPasting] = useState<boolean>(false);
+  const intakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAutoClipboardRef = useRef<string>('');
+  const consumedPrefillIdRef = useRef<string | null>(null);
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showIntakeFeedback = (message: string) => {
+    if (intakeTimerRef.current) clearTimeout(intakeTimerRef.current);
+    setIntakeFeedback(message);
+    intakeTimerRef.current = setTimeout(() => {
+      setIntakeFeedback(null);
+    }, 2800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (intakeTimerRef.current) clearTimeout(intakeTimerRef.current);
+    };
+  }, []);
 
   // Per-transaction currency & FX rate state
   const [selectedCurrency, setSelectedCurrency] = useState<string>(mainCurrency);
@@ -186,7 +254,6 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   }, [selectedCurrency, mainCurrency, txDate, txType, fxRefreshKey]);
 
   // Silent background GPS location and nearby venue detection
-  const [detectedCoords, setDetectedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [nearbyVenues, setNearbyVenues] = useState<TransactionLocation[]>([]);
   const [selectedVenue, setSelectedVenue] = useState<TransactionLocation | null>(null);
   const [isDetectingLocation, setIsDetectingLocation] = useState<boolean>(false);
@@ -200,7 +267,6 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           if (isMounted) setIsDetectingLocation(false);
           return;
         }
-        setDetectedCoords(coords);
         const places = await searchNearbyPlaces(coords.lat, coords.lng, 200);
         if (isMounted) {
           setIsDetectingLocation(false);
@@ -229,21 +295,55 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     txId: string;
     selectedSubId?: string;
   } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const mobileCatGridRef = useRef<HTMLDivElement>(null);
   const mobileSnippetRef = useRef<HTMLDivElement>(null);
   const desktopSnippetRef = useRef<HTMLDivElement>(null);
+  const preSubcatScrollRef = useRef<{
+    windowY: number;
+    panelTop: number;
+    mobileGridTop: number;
+  } | null>(null);
+  const wasSubcatExpandedRef = useRef<boolean>(false);
 
-  // Auto-scroll visible subcategory snippet into view when expanded
+  // Auto-scroll mobile view down to subcategory selector on open, and smoothly back up when selected/closed
   useEffect(() => {
-    if (!expandedCategoryForSub) return;
-    const timer = setTimeout(() => {
-      const visibleSnippet =
-        mobileSnippetRef.current?.offsetParent !== null
-          ? mobileSnippetRef.current
-          : desktopSnippetRef.current;
-      visibleSnippet?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 40);
-    return () => clearTimeout(timer);
-  }, [expandedCategoryForSub]);
+    if (expandedCategoryForSub) {
+      wasSubcatExpandedRef.current = true;
+      const timer = window.setTimeout(() => {
+        const isMobileVisible =
+          mobileSnippetRef.current !== null && mobileSnippetRef.current.offsetParent !== null;
+        if (isMobileVisible) {
+          mobileSnippetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else if (desktopSnippetRef.current && desktopSnippetRef.current.offsetParent !== null) {
+          desktopSnippetRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (wasSubcatExpandedRef.current) {
+      wasSubcatExpandedRef.current = false;
+      const saved = preSubcatScrollRef.current;
+      preSubcatScrollRef.current = null;
+      if (!saved) return;
+
+      const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+      if (!isMobileViewport) return;
+
+      const timer = window.setTimeout(() => {
+        if (mobileCatGridRef.current && mobileCatGridRef.current.scrollTop !== saved.mobileGridTop) {
+          mobileCatGridRef.current.scrollTo({ top: saved.mobileGridTop, behavior: 'smooth' });
+        }
+        if (isModal && panelRef.current) {
+          panelRef.current.scrollTo({ top: saved.panelTop, behavior: 'smooth' });
+        } else if (typeof window !== 'undefined') {
+          window.scrollTo({ top: saved.windowY, behavior: 'smooth' });
+        }
+      }, 60);
+      return () => window.clearTimeout(timer);
+    }
+  }, [expandedCategoryForSub, isModal]);
 
   // Close subcategory snippet only on direct outside taps (IGNORES mobile scroll drags & taps inside either mobile/desktop snippet)
   useEffect(() => {
@@ -387,6 +487,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     categoryName: string;
     amountStr: string;
   } | null>(null);
+  const bottomToastBoxRef = useRef<HTMLDivElement>(null);
 
   // Cancellation & quick deletion confirmation modal for newly logged entry
   const [txToDelete, setTxToDelete] = useState<Transaction | null>(null);
@@ -407,35 +508,90 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     return () => clearTimeout(timer);
   }, [bottomToast]);
 
+  // Dismiss quicklog toast if a global undo notice appears
+  useEffect(() => {
+    if (undoNotice && bottomToast) {
+      setBottomToast(null);
+    }
+  }, [undoNotice, bottomToast]);
+
+  // Coordinate vertical lift with the floating AI assistant bubble while toast is visible
+  useEffect(() => {
+    if (!bottomToast) {
+      setFloatingToastLift('quicklog-toast', 0);
+      return;
+    }
+
+    const syncLift = () => {
+      if (typeof window === 'undefined') return;
+      const shouldLift = isTouchDevice || window.innerWidth < 920;
+      if (!shouldLift) {
+        setFloatingToastLift('quicklog-toast', 0);
+        return;
+      }
+      const boxHeight = Math.ceil(bottomToastBoxRef.current?.getBoundingClientRect().height || 44);
+      const extraClearance = isTouchDevice ? (window.innerWidth >= 640 ? 24 : 16) : 12;
+      setFloatingToastLift('quicklog-toast', boxHeight + extraClearance);
+    };
+
+    const rafId = window.requestAnimationFrame(syncLift);
+    const el = bottomToastBoxRef.current;
+    const observer =
+      el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncLift) : null;
+    if (observer && el) observer.observe(el);
+    window.addEventListener('resize', syncLift);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', syncLift);
+      setFloatingToastLift('quicklog-toast', 0);
+    };
+  }, [bottomToast, isTouchDevice]);
+
   // Filter ONLY MAIN categories by Expense vs Income, and GUARANTEE Sort Later is #1
   const activeMainCategories: CategoryItem[] = useMemo(() => {
+    const systemAutoCategoryIds = new Set([
+      'cat-balance-adjustment',
+      'cat-repayment-extras',
+      'cat-unrecovered-debt',
+    ]);
+
     if (txType === 'income') {
       const incGroup = categoryGroups.find(g => g.kind === 'income');
-      if (incGroup) return incGroup.categories;
-      return categoryGroups.flatMap(g => g.categories.filter(c => c.kind === 'income'));
+      const rawIncome = incGroup
+        ? incGroup.categories
+        : categoryGroups.flatMap(g => g.categories.filter(c => c.kind === 'income'));
+      return rawIncome.filter(c => !systemAutoCategoryIds.has(c.id) && !c.isHiddenInQuickLog);
     }
 
     // Expense mode
     const allExpenseCats = categoryGroups
       .filter(g => g.kind !== 'income')
-      .flatMap(g => g.categories);
+      .flatMap(g => g.categories)
+      .filter(c => !systemAutoCategoryIds.has(c.id));
 
-    let sortLater = allExpenseCats.find(c => c.isDefaultSortLater || c.id === 'cat-sort-later');
-    if (!sortLater) {
-      sortLater = {
-        id: 'cat-sort-later',
-        groupId: categoryGroups[0]?.id || 'grp-essentials',
-        name: 'Sort Later',
-        icon: 'Clock',
-        color: '#f59e0b',
-        kind: 'expense',
-        isDefaultSortLater: true,
-        subcategories: [],
-      };
+    const existingSortLater = allExpenseCats.find(
+      c => c.isDefaultSortLater || c.id === 'cat-sort-later'
+    );
+    let sortLater: CategoryItem | null = existingSortLater || {
+      id: 'cat-sort-later',
+      groupId: categoryGroups[0]?.id || 'grp-essentials',
+      name: 'Sort Later',
+      icon: 'Clock',
+      color: '#f59e0b',
+      kind: 'expense',
+      isDefaultSortLater: true,
+      subcategories: [],
+    };
+    if (sortLater.isHiddenInQuickLog) {
+      sortLater = null;
     }
 
-    const others = allExpenseCats.filter(c => c.id !== sortLater?.id);
-    return [sortLater, ...others];
+    const others = allExpenseCats.filter(
+      c => !c.isHiddenInQuickLog && (!existingSortLater || c.id !== existingSortLater.id)
+    );
+    return sortLater ? [sortLater, ...others] : others;
   }, [categoryGroups, txType]);
 
   // Helper: Match category/subcategory name against the typed prefix/words
@@ -480,8 +636,10 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   // Matched categories for active typeahead buffer
   const matchedCategories = useMemo(() => {
     if (!typeaheadQuery) return [];
-    return activeMainCategories.filter(c => matchesTypeahead(c.name, typeaheadQuery));
-  }, [activeMainCategories, typeaheadQuery]);
+    return activeMainCategories.filter(c =>
+      matchesTypeahead(getLocalizedCategoryName(c.id, c.name, language), typeaheadQuery)
+    );
+  }, [activeMainCategories, typeaheadQuery, language]);
 
   // Currently expanded category and matched subcategories
   const currentExpandedCat = useMemo(() => {
@@ -492,13 +650,45 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   const matchedSubcategories = useMemo(() => {
     if (!currentExpandedCat || !typeaheadQuery) return [];
     const subs = currentExpandedCat.subcategories || [];
-    return subs.filter(s => matchesTypeahead(s.name, typeaheadQuery));
-  }, [currentExpandedCat, typeaheadQuery]);
+    return subs.filter(s =>
+      matchesTypeahead(getLocalizedSubcategoryName(s.id, s.name, language), typeaheadQuery)
+    );
+  }, [currentExpandedCat, typeaheadQuery, language]);
 
-  // Tags sorted by custom order
+  // Tags sorted by custom order (merged with active shared tags)
   const sortedTags = useMemo(() => {
-    return [...tags].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  }, [tags]);
+    const map = new Map<string, (typeof tags)[number]>();
+    for (const tag of tags) {
+      map.set(tag.name.toLowerCase(), tag);
+    }
+    for (const tag of derivedSharedTags) {
+      if (!map.has(tag.name.toLowerCase())) {
+        map.set(tag.name.toLowerCase(), tag);
+      }
+    }
+    return Array.from(map.values())
+      .filter(tag => !tag.isArchived && !tag.isHiddenInQuickLog)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  }, [tags, derivedSharedTags]);
+
+  const activePeople = useMemo(() => {
+    const map = new Map<string, (typeof people)[number]>();
+    for (const p of people) {
+      map.set(p.id, p);
+    }
+    for (const p of derivedSharedPeople) {
+      if (!map.has(p.id)) {
+        map.set(p.id, p);
+      }
+    }
+    return Array.from(map.values()).filter(p => !p.isArchived && !p.isHiddenInQuickLog);
+  }, [people, derivedSharedPeople]);
+
+  useEffect(() => {
+    if (activeOwedPersonId && !activePeople.some(p => p.id === activeOwedPersonId)) {
+      setActiveOwedPersonId(null);
+    }
+  }, [activeOwedPersonId, activePeople]);
 
   // POS Keypad handler (collapses subcategory snippet on any tap)
   const handleDigit = (digit: number) => {
@@ -518,7 +708,166 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   const handleClear = () => {
     if (expandedCategoryForSub) setExpandedCategoryForSub(null);
     setCents(0);
+    setIntakeFeedback(null);
   };
+
+  const applyParsedIntake = (
+    parsed: ParsedExpenseIntake,
+    source: 'url' | 'clipboard'
+  ) => {
+    const targetType = parsed.type || txType;
+    if (parsed.type) {
+      setTxType(parsed.type);
+    }
+
+    if (parsed.accountQuery) {
+      const matchedAccount = resolveAccountMatch(accounts, parsed.accountQuery);
+      if (matchedAccount) {
+        setSelectedAccountId(matchedAccount.id);
+      }
+    }
+
+    const hasAmount = parsed.cents !== null && parsed.cents > 0;
+    if (hasAmount && parsed.cents !== null) {
+      if (expandedCategoryForSub) setExpandedCategoryForSub(null);
+      setZeroWarning(false);
+      setCents(parsed.cents);
+
+      if (parsed.currency && targetType !== 'transfer') {
+        setSelectedCurrency(parsed.currency);
+        setFxSource('auto');
+        setIsEditingRate(false);
+        setManualRateInput('');
+      }
+    }
+
+    if (parsed.note) {
+      setNote(parsed.note);
+      setShowOptionalDetails(true);
+    }
+
+    if (source === 'url') {
+      showIntakeFeedback(
+        hasAmount
+          ? isIt ? 'Precompilato dal link' : 'Pre-filled from link'
+          : isIt ? 'Nota precompilata dal link' : 'Note pre-filled from link'
+      );
+    } else if (hasAmount && parsed.note) {
+      showIntakeFeedback(isIt ? 'Incollati importo e nota' : 'Pasted amount & note');
+    } else if (hasAmount) {
+      showIntakeFeedback(isIt ? 'Incollato dagli appunti' : 'Pasted from clipboard');
+    } else if (parsed.note) {
+      showIntakeFeedback(isIt ? 'Nota incollata — inserisci importo' : 'Pasted note — enter amount');
+    } else {
+      showIntakeFeedback(isIt ? 'Nessun importo trovato negli appunti' : 'No amount found in clipboard');
+    }
+  };
+
+  const handlePasteFromClipboard = async () => {
+    if (isPasting) return;
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      setShowOptionalDetails(true);
+      showIntakeFeedback(isIt ? 'Tieni premuto Nota per incollare' : 'Long-press Note to paste');
+      requestAnimationFrame(() => noteInputRef.current?.focus());
+      return;
+    }
+
+    setIsPasting(true);
+    try {
+      const raw = await navigator.clipboard.readText();
+      if (!raw || !raw.trim()) {
+        showIntakeFeedback(isIt ? 'Appunti vuoti' : 'Clipboard is empty');
+        return;
+      }
+      lastAutoClipboardRef.current = raw;
+      const parsed = parseExpenseText(raw, mainCurrency);
+      applyParsedIntake(parsed, 'clipboard');
+    } catch {
+      // iOS or browser blocked programmatic clipboard read: guide cleanly to Note input
+      setShowOptionalDetails(true);
+      showIntakeFeedback(isIt ? 'Tocca Nota e incolla a mano' : 'Tap Note & paste manually');
+      requestAnimationFrame(() => noteInputRef.current?.focus());
+    } finally {
+      setIsPasting(false);
+    }
+  };
+
+  // Apply URL query parameter prefill (?amount=...&note=...&account=...)
+  useEffect(() => {
+    if (!launchPrefill) return;
+    if (consumedPrefillIdRef.current === launchPrefill.id) return;
+    consumedPrefillIdRef.current = launchPrefill.id;
+    applyParsedIntake(launchPrefill, 'url');
+    onConsumeLaunchPrefill?.();
+  }, [launchPrefill]);
+
+  // Opportunistic silent clipboard check ONLY when permission is already granted (zero unsolicited popups)
+  useEffect(() => {
+    if (isModal || launchPrefill) return;
+
+    const trySilentRead = async () => {
+      if (cents !== 0) return;
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
+      try {
+        if (!navigator.permissions || typeof navigator.permissions.query !== 'function') return;
+        const perm = await navigator.permissions.query({
+          name: 'clipboard-read' as PermissionName,
+        });
+        if (perm.state !== 'granted') return;
+        const raw = await navigator.clipboard.readText();
+        if (!raw || !raw.trim() || raw === lastAutoClipboardRef.current) return;
+        const parsed = parseExpenseText(raw, mainCurrency);
+        if (parsed.cents !== null && parsed.cents > 0) {
+          lastAutoClipboardRef.current = raw;
+          applyParsedIntake(parsed, 'clipboard');
+        }
+      } catch {
+        // Silently ignore unsupported permissions API or WebKit denials
+      }
+    };
+
+    void trySilentRead();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void trySilentRead();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [isModal, launchPrefill, cents, mainCurrency]);
+
+  // Desktop Cmd+V / Ctrl+V paste support anywhere on Quick Log
+  useEffect(() => {
+    const handleGlobalPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (isEditModalOpen || isCurrencyPickerOpen) {
+        return;
+      }
+      const raw = e.clipboardData?.getData('text');
+      if (!raw || !raw.trim()) return;
+      e.preventDefault();
+      lastAutoClipboardRef.current = raw;
+      const parsed = parseExpenseText(raw, mainCurrency);
+      applyParsedIntake(parsed, 'clipboard');
+    };
+
+    window.addEventListener('paste', handleGlobalPaste);
+    return () => window.removeEventListener('paste', handleGlobalPaste);
+  }, [
+    isEditModalOpen,
+    isCurrencyPickerOpen,
+    mainCurrency,
+    accounts,
+    txType,
+  ]);
 
   // Instant 1-click subcategory selection: assign subcategory and immediately close
   const handleSelectSubcategory = (subId: string) => {
@@ -556,7 +905,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       if (!prev || prev.tx.id !== expandedCategoryForSub.txId) return prev;
       return {
         ...prev,
-        categoryName: `${cat?.name || ''} › ${sub?.name || ''}`,
+        categoryName: `${cat ? getLocalizedCategoryName(cat.id, cat.name, language) : ''} › ${sub ? getLocalizedSubcategoryName(sub.id, sub.name, language) : ''}`,
         tx: {
           ...prev.tx,
           subcategoryId: subId,
@@ -575,6 +924,14 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     if (onSuccess) onSuccess();
   };
 
+  const keyboardActionsRef = useRef({
+    handleSelectSubcategory,
+    handleTapCategory: (_cat: CategoryItem) => {},
+    handleBackspace,
+    handleClear,
+    handleDigit,
+  });
+
   // Physical Keyboard Input Support: Duolingo-style Typeahead + Numpad
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -588,15 +945,17 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
         return;
       }
 
-      if (isCategoryManagerOpen || isTagModalOpen || isPersonModalOpen || isEditModalOpen || isCurrencyPickerOpen) {
+      if (isEditModalOpen || isCurrencyPickerOpen) {
         return;
       }
+
+      const actions = keyboardActionsRef.current;
 
       // Enter key confirms selection when there is an active matching query
       if (e.key === 'Enter') {
         if (expandedCategoryForSub && matchedSubcategories.length > 0) {
           e.preventDefault();
-          handleSelectSubcategory(matchedSubcategories[0].id);
+          actions.handleSelectSubcategory(matchedSubcategories[0].id);
           setTypeaheadQuery('');
           return;
         }
@@ -605,7 +964,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           e.preventDefault();
           const chosen = matchedCategories[0];
           setTypeaheadQuery('');
-          handleTapCategory(chosen);
+          actions.handleTapCategory(chosen);
           return;
         }
       }
@@ -618,7 +977,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           return;
         }
         e.preventDefault();
-        handleBackspace();
+        actions.handleBackspace();
         return;
       }
 
@@ -630,7 +989,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           return;
         }
         e.preventDefault();
-        handleBackspace();
+        actions.handleBackspace();
         return;
       }
 
@@ -645,7 +1004,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           setExpandedCategoryForSub(null);
           return;
         }
-        handleClear();
+        actions.handleClear();
         return;
       }
 
@@ -655,14 +1014,14 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
         if (typeaheadQuery.length > 0) {
           setTypeaheadQuery('');
         }
-        handleDigit(parseInt(e.key, 10));
+        actions.handleDigit(parseInt(e.key, 10));
         return;
       }
 
       // 'c' or 'C': clear numpad (only when not in the middle of typing a word)
       if ((e.key === 'c' || e.key === 'C') && typeaheadQuery.length === 0) {
         e.preventDefault();
-        handleClear();
+        actions.handleClear();
         return;
       }
 
@@ -677,10 +1036,12 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           // 1. If Subcategory Snippet is open: match within subcategories
           if (expandedCategoryForSub && currentExpandedCat) {
             const subs = currentExpandedCat.subcategories || [];
-            const nextSubMatches = subs.filter(s => matchesTypeahead(s.name, nextQ));
+            const nextSubMatches = subs.filter(s =>
+              matchesTypeahead(getLocalizedSubcategoryName(s.id, s.name, language), nextQ)
+            );
             if (nextSubMatches.length === 1) {
               // Exactly 1 subcategory matches! Auto-select immediately
-              handleSelectSubcategory(nextSubMatches[0].id);
+              actions.handleSelectSubcategory(nextSubMatches[0].id);
               setTypeaheadQuery('');
               return;
             }
@@ -688,13 +1049,15 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           }
 
           // 2. Main Categories matching
-          const nextMatches = activeMainCategories.filter(c => matchesTypeahead(c.name, nextQ));
+          const nextMatches = activeMainCategories.filter(c =>
+            matchesTypeahead(getLocalizedCategoryName(c.id, c.name, language), nextQ)
+          );
           if (nextMatches.length === 1) {
             // Exactly 1 category matches! As user requested:
             // "when there's no other option, it gets sent automatically"
             const chosen = nextMatches[0];
             setTypeaheadQuery('');
-            handleTapCategory(chosen);
+            actions.handleTapCategory(chosen);
             return;
           }
         }
@@ -704,9 +1067,6 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    isCategoryManagerOpen,
-    isTagModalOpen,
-    isPersonModalOpen,
     isEditModalOpen,
     isCurrencyPickerOpen,
     expandedCategoryForSub,
@@ -715,20 +1075,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     matchedCategories,
     matchedSubcategories,
     typeaheadQuery,
-    cents,
-    selectedAccountId,
-    accounts,
-    activeTagIds,
-    activeOwedPersonId,
-    txDate,
-    note,
-    txType,
-    selectedCurrency,
-    mainCurrency,
-    fxRate,
-    fxSource,
-    fxIsUnconfirmed,
-    manualRateInput,
+    language,
   ]);
 
   const posOriginalAmount = cents / 100;
@@ -768,7 +1115,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       g.categories.some(c => c.id === category.id)
     );
 
-    const targetAccount = selectedAccountId || accounts[0]?.id || '';
+    const targetAccount = selectedAccountId || visibleAccounts[0]?.id || accounts[0]?.id || '';
     const nowIso = new Date().toISOString();
     const generatedId = `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
@@ -782,7 +1129,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     });
 
     // Resolve active tags for this transaction
-    const selectedTagObjects = tags.filter(t => activeTagIds.includes(t.id));
+    const selectedTagObjects = sortedTags.filter(t => activeTagIds.includes(t.id));
     const assignedTags = selectedTagObjects.map(t => t.name);
 
     const effectiveSource: RateSource = !isForeignCurrency
@@ -830,6 +1177,13 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     // Expand subcategory snippet directly beneath the clicked category card if it has subcategories
     const hasSubcategories = Boolean(category.subcategories && category.subcategories.length > 0);
     if (hasSubcategories) {
+      if (!expandedCategoryForSub) {
+        preSubcatScrollRef.current = {
+          windowY: typeof window !== 'undefined' ? window.scrollY : 0,
+          panelTop: panelRef.current ? panelRef.current.scrollTop : 0,
+          mobileGridTop: mobileCatGridRef.current ? mobileCatGridRef.current.scrollTop : 0,
+        };
+      }
       setExpandedCategoryForSub({
         catId: category.id,
         txId: generatedId,
@@ -839,9 +1193,10 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     }
 
     // Show small bottom pop up note with Edit button
+    dismissUndoNotice();
     setBottomToast({
       tx: loggedTx,
-      categoryName: category.name,
+      categoryName: getLocalizedCategoryName(category.id, category.name, language),
       amountStr: isForeignCurrency
         ? `${formatCurrency(convertedMainAmount)} (${formatCurrency(posOriginalAmount, selectedCurrency)})`
         : formatCurrency(convertedMainAmount),
@@ -863,6 +1218,14 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     }
   };
 
+  keyboardActionsRef.current = {
+    handleSelectSubcategory,
+    handleTapCategory,
+    handleBackspace,
+    handleClear,
+    handleDigit,
+  };
+
   // Instant 1-Tap Transfer Action
   const handleTapDestinationAccount = (toAccountId: string) => {
     if (cents <= 0) {
@@ -876,12 +1239,12 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     }
 
     const parsedRecv = showTransferDiff && transferReceivedStr.trim()
-      ? parseItalianNumber(transferReceivedStr)
+      ? round2(parseItalianNumber(transferReceivedStr))
       : undefined;
     const validRecv = parsedRecv !== undefined && parsedRecv > 0 ? parsedRecv : undefined;
     const convDiff =
       validRecv !== undefined && Math.abs(posOriginalAmount - validRecv) > 0.0001
-        ? Number((posOriginalAmount - validRecv).toFixed(2))
+        ? round2(posOriginalAmount - validRecv)
         : undefined;
 
     const hasCustomNote = Boolean(note.trim());
@@ -891,7 +1254,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       amount: posOriginalAmount,
       receivedAmount: validRecv,
       conversionDifference: convDiff,
-      note: note.trim() || 'Transfer',
+      note: note.trim() || t.quickLog.transfer,
       isNoteCustom: hasCustomNote,
       date: txDate,
     });
@@ -914,11 +1277,11 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   // SUB-RENDER COMPONENTS
   // =========================================================================
 
-  // 1. Mode Switcher + Mobile Settings Button
+  // 1. Mode Switcher + Scan Receipt Button
   const renderModeSwitcher = (layoutVariant: 'mobile' | 'desktop') => {
     const scopeId = `${isModal ? 'modal' : 'inline'}-${layoutVariant}`;
     return (
-      <div className="flex items-center justify-between pb-1 border-b border-zinc-100 dark:border-zinc-800">
+      <div className="flex items-center justify-between gap-2 pb-1 border-b border-zinc-100 dark:border-zinc-800">
         <LayoutGroup id={`quicklog-mode-${scopeId}`}>
           <div className="relative flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800/80 rounded-xl select-none">
             {(['expense', 'income', 'transfer'] as TransactionType[]).map(type => {
@@ -951,26 +1314,28 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                       }`}
                     />
                   )}
-                  <span className="relative z-10">{type}</span>
+                  <span className="relative z-10">
+                    {language === 'it'
+                      ? { expense: 'Uscita', income: 'Entrata', transfer: 'Trasferimento' }[type]
+                      : type}
+                  </span>
                 </button>
               );
             })}
           </div>
         </LayoutGroup>
 
-        <div className="flex items-center gap-1.5">
-          {openSettings && (
-            <button
-              type="button"
-              onClick={() => openSettings('overview')}
-              className="sm:hidden p-1.5 text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-xl transition-colors"
-              title="Settings & Customization"
-              aria-label="Settings"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          )}
-        </div>
+        {onScanReceiptFiles && (
+          <button
+            type="button"
+            onClick={() => scanReceiptInputRef.current?.click()}
+            className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] -my-1.5 sm:my-0 flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100/70 dark:hover:bg-zinc-800/60 rounded-xl transition-colors active:scale-95 cursor-pointer shrink-0"
+            title={isIt ? 'Scansiona scontrino' : 'Scan receipt'}
+            aria-label={isIt ? 'Scansiona scontrino' : 'Scan receipt'}
+          >
+            <ScanLine className="w-4 h-4" />
+          </button>
+        )}
       </div>
     );
   };
@@ -983,10 +1348,10 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
     return (
       <div className="space-y-1.5 py-0.5 min-w-0 max-w-full">
         {/* Tags Rail */}
-        <div className="flex items-center gap-1.5 text-xs min-w-0 max-w-full">
+        <div className="flex items-center gap-1 text-xs min-w-0 max-w-full">
           <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-800 dark:text-indigo-300 flex items-center gap-1 shrink-0 select-none">
             <TagIcon className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
-            <span>Tags:</span>
+            <span>{t.quickLog.tagsLabel}:</span>
           </span>
 
           <LayoutGroup id={`quicklog-tags-${scopeId}`}>
@@ -994,11 +1359,16 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
               onWheel={handleHorizontalWheel}
               onPointerDown={handleRailPointerDown}
               onClickCapture={handleRailClickCapture}
-              className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1.5 -my-1 -mx-1 scrollbar-none flex-1 min-w-0 select-none data-[dragging=true]:cursor-grabbing [&[data-dragging=true]_*]:cursor-grabbing"
+              className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1 -my-1.5 scrollbar-none flex-1 min-w-0 select-none data-[dragging=true]:cursor-grabbing [&[data-dragging=true]_*]:cursor-grabbing"
             >
               {sortedTags.map(tag => {
                 const isSelected = activeTagIds.includes(tag.id);
                 const isPinned = !!tag.isPinnedAlwaysActive;
+                const tagMembers =
+                  sharedTagMembers[tag.id] ||
+                  sharedTagMembers[tag.name.toLowerCase()] ||
+                  [];
+                const tagBudget = budgetSnapshot.enabled ? budgetSnapshot.tags[tag.id] : undefined;
                 return (
                   <motion.button
                     key={tag.id}
@@ -1008,7 +1378,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                     type="button"
                     onClick={() => toggleSessionTag(tag.id)}
                     aria-pressed={isSelected}
-                    className={`relative cursor-pointer px-2.5 py-1 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors duration-150 flex items-center shrink-0 select-none ${
+                    className={`relative overflow-hidden cursor-pointer px-2.5 py-1 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors duration-150 flex items-center shrink-0 select-none ${
                       isSelected
                         ? 'text-white bg-indigo-600 dark:bg-indigo-500 border border-indigo-600 dark:border-indigo-500 shadow-xs ring-2 ring-indigo-300/80 dark:ring-indigo-700/80'
                         : isPinned
@@ -1017,11 +1387,11 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                     }`}
                     title={
                       isPinned
-                        ? 'Pinned default tag · Tap to toggle'
-                        : 'Tap to toggle multi-select'
+                        ? isIt ? 'Tag predefinito fissato · Tocca per attivare' : 'Pinned default tag · Tap to toggle'
+                        : isIt ? 'Tocca per selezionare più tag' : 'Tap to toggle multi-select'
                     }
                   >
-                    <span className="relative z-10 flex items-center">
+                    <span className="relative z-10 flex items-center gap-1">
                       <span className="flex items-center gap-1">
                         {isPinned && (
                           <Pin
@@ -1030,9 +1400,43 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                             }`}
                           />
                         )}
-                        <span>{tag.emoji || '🏷️'}</span>
+                        <EmojiGlyph emoji={tag.emoji} fallback="🏷️" />
                         <span>#{tag.name}</span>
                       </span>
+                      {tagMembers.length > 0 && (
+                        <SharedAvatarStack
+                          members={tagMembers}
+                          size="xs"
+                          max={2}
+                          ringClassName={isSelected ? 'ring-2 ring-indigo-600' : 'ring-2 ring-zinc-50 dark:ring-zinc-800'}
+                        />
+                      )}
+                      <AnimatePresence initial={false}>
+                        {isSelected && tagBudget && (
+                          <motion.span
+                            key="tag-budget-rem-badge"
+                            initial={{ width: 0, opacity: 0, scale: 0.5, marginLeft: 0 }}
+                            animate={{ width: 'auto', opacity: 1, scale: 1, marginLeft: 4 }}
+                            exit={{ width: 0, opacity: 0, scale: 0.5, marginLeft: 0 }}
+                            transition={{ type: 'spring', stiffness: 520, damping: 32, mass: 0.65 }}
+                            className="inline-flex items-center justify-center overflow-hidden shrink-0"
+                          >
+                            <span
+                              className={`inline-flex items-center justify-center text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded-md whitespace-nowrap tabular-nums ${
+                                tagBudget.status === 'over'
+                                  ? 'bg-rose-500 text-white'
+                                  : tagBudget.status === 'warning'
+                                  ? 'bg-amber-400 text-zinc-950'
+                                  : 'bg-indigo-700/90 dark:bg-indigo-600 text-white'
+                              }`}
+                            >
+                              {tagBudget.overage > 0
+                                ? `+${formatEUR(tagBudget.overage)}`
+                                : formatEUR(tagBudget.remaining)}
+                            </span>
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
                       <AnimatePresence initial={false}>
                         {isSelected && (
                           <motion.span
@@ -1043,43 +1447,53 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                             transition={{ type: 'spring', stiffness: 520, damping: 32, mass: 0.65 }}
                             className="inline-flex items-center justify-center overflow-hidden shrink-0"
                           >
-                            <span className="inline-flex items-center justify-center text-[9px] bg-indigo-700/90 dark:bg-indigo-600 px-1 py-0.2 rounded font-mono whitespace-nowrap">
+                            <span className="inline-flex items-center justify-center text-[9px] bg-indigo-700/90 dark:bg-indigo-600 px-1 py-0.5 rounded font-mono whitespace-nowrap">
                               ✓
                             </span>
                           </motion.span>
                         )}
                       </AnimatePresence>
                     </span>
+                    {tagBudget && (
+                      <BudgetProgressBar
+                        meter={tagBudget}
+                        variant="edge"
+                        inverse={isSelected}
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2.5px]"
+                      />
+                    )}
                   </motion.button>
                 );
               })}
 
               {sortedTags.length === 0 && (
                 <span className="text-[11px] text-zinc-400 dark:text-zinc-500 italic px-1 whitespace-nowrap">
-                  No tags yet
+                  {t.quickLog.noTagsYet}
                 </span>
               )}
             </div>
           </LayoutGroup>
 
-          <motion.button
-            whileTap={{ scale: 0.93 }}
-            transition={{ type: 'spring', stiffness: 500, damping: 25 }}
-            type="button"
-            onClick={() => setIsTagModalOpen(true)}
-            className="p-1.5 rounded-xl border border-dashed border-indigo-300 dark:border-indigo-800 hover:border-indigo-600 dark:hover:border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
-            title="Edit, reorder, or add tags"
-            aria-label="Edit tags"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-          </motion.button>
+          {openSettings && (
+            <motion.button
+              whileTap={{ scale: 0.93 }}
+              transition={{ type: 'spring', stiffness: 500, damping: 25 }}
+              type="button"
+              onClick={() => navigateToSettings('tags')}
+              className="p-1.5 rounded-xl border border-dashed border-indigo-300 dark:border-indigo-800 hover:border-indigo-600 dark:hover:border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+              title={isIt ? 'Modifica o aggiungi tag in Impostazioni' : 'Edit, reorder, or add tags in Settings'}
+              aria-label={isIt ? 'Gestisci tag' : 'Edit tags'}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </motion.button>
+          )}
         </div>
 
         {/* Someone Owes Me Rail */}
-        <div className="flex items-center gap-1.5 text-xs min-w-0 max-w-full">
+        <div className="flex items-center gap-1 text-xs min-w-0 max-w-full">
           <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300 flex items-center gap-1 shrink-0 select-none">
             <Users className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-            <span>Owed:</span>
+            <span>{isIt ? 'Ti deve:' : 'Owed:'}</span>
           </span>
 
           <LayoutGroup id={`quicklog-owed-${scopeId}`}>
@@ -1087,10 +1501,11 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
               onWheel={handleHorizontalWheel}
               onPointerDown={handleRailPointerDown}
               onClickCapture={handleRailClickCapture}
-              className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1.5 -my-1 -mx-1 scrollbar-none flex-1 min-w-0 select-none data-[dragging=true]:cursor-grabbing [&[data-dragging=true]_*]:cursor-grabbing"
+              className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1 -my-1.5 scrollbar-none flex-1 min-w-0 select-none data-[dragging=true]:cursor-grabbing [&[data-dragging=true]_*]:cursor-grabbing"
             >
-              {people.map(person => {
+              {activePeople.map(person => {
                 const isActive = activeOwedPersonId === person.id;
+                const personMembers = sharedPersonMembers[person.id] || [];
                 return (
                   <motion.button
                     key={person.id}
@@ -1107,10 +1522,23 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                         ? 'text-white bg-amber-500 dark:bg-amber-600 border border-amber-500 dark:border-amber-600 shadow-xs ring-2 ring-amber-300/80 dark:ring-amber-700/80'
                         : 'bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-300 border border-amber-200/90 dark:border-amber-800/60 shadow-2xs'
                     }`}
-                    title="Tap to mark owed"
+                    title={isIt ? 'Tocca per indicare chi ti deve questa spesa' : 'Tap to mark owed'}
                   >
-                    <span className="relative z-10 flex items-center">
+                    <span className="relative z-10 flex items-center gap-1">
+                      <Users
+                        className={`w-3 h-3 shrink-0 ${
+                          isActive ? 'text-white' : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      />
                       <span>{person.name}</span>
+                      {personMembers.length > 0 && (
+                        <SharedAvatarStack
+                          members={personMembers}
+                          size="xs"
+                          max={2}
+                          ringClassName={isActive ? 'ring-2 ring-amber-500' : 'ring-2 ring-amber-50 dark:ring-amber-950'}
+                        />
+                      )}
                       <AnimatePresence initial={false}>
                         {isActive && (
                           <motion.span
@@ -1121,7 +1549,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                             transition={{ type: 'spring', stiffness: 520, damping: 32, mass: 0.65 }}
                             className="inline-flex items-center justify-center overflow-hidden shrink-0"
                           >
-                            <span className="inline-flex items-center justify-center text-[9px] bg-amber-600 dark:bg-amber-500 px-1 py-0.2 rounded font-mono whitespace-nowrap">
+                            <span className="inline-flex items-center justify-center text-[9px] bg-amber-600 dark:bg-amber-500 px-1 py-0.5 rounded font-mono whitespace-nowrap">
                               ✓
                             </span>
                           </motion.span>
@@ -1132,25 +1560,27 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                 );
               })}
 
-              {people.length === 0 && (
+              {activePeople.length === 0 && (
                 <span className="text-[11px] text-zinc-400 dark:text-zinc-500 italic px-1 whitespace-nowrap">
-                  No people yet
+                  {t.quickLog.noActivePeople}
                 </span>
               )}
             </div>
           </LayoutGroup>
 
-          <motion.button
-            whileTap={{ scale: 0.93 }}
-            transition={{ type: 'spring', stiffness: 500, damping: 25 }}
-            type="button"
-            onClick={() => setIsPersonModalOpen(true)}
-            className="p-1.5 rounded-xl border border-dashed border-amber-300 dark:border-amber-800 hover:border-amber-600 dark:hover:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/50 text-amber-800 dark:text-amber-300 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
-            title="Edit, reorder, or add people"
-            aria-label="Edit people"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-          </motion.button>
+          {openSettings && (
+            <motion.button
+              whileTap={{ scale: 0.93 }}
+              transition={{ type: 'spring', stiffness: 500, damping: 25 }}
+              type="button"
+              onClick={() => navigateToSettings('people')}
+              className="p-1.5 rounded-xl border border-dashed border-amber-300 dark:border-amber-800 hover:border-amber-600 dark:hover:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/50 text-amber-800 dark:text-amber-300 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+              title={isIt ? 'Modifica o aggiungi persone in Impostazioni' : 'Edit, reorder, or add people in Settings'}
+              aria-label={isIt ? 'Gestisci persone' : 'Edit people'}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </motion.button>
+          )}
         </div>
       </div>
     );
@@ -1160,27 +1590,29 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   const renderAccountSelector = (layoutVariant: 'mobile' | 'desktop') => {
     const scopeId = `${isModal ? 'modal' : 'inline'}-${layoutVariant}`;
     return (
-      <div className="flex items-center gap-1.5 text-xs min-w-0 max-w-full">
+      <div className="flex items-center gap-1 text-xs min-w-0 max-w-full">
         <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400 dark:text-zinc-500 shrink-0 select-none">
-          {txType === 'income' ? 'RECEIVED IN:' : 'PAID WITH:'}
+          {txType === 'income'
+            ? (language === 'it' ? 'RICEVUTO SU:' : 'RECEIVED IN:')
+            : (language === 'it' ? 'PAGATO CON:' : 'PAID WITH:')}
         </span>
         <LayoutGroup id={`quicklog-account-${scopeId}`}>
           <div
             onWheel={handleHorizontalWheel}
             onPointerDown={handleRailPointerDown}
             onClickCapture={handleRailClickCapture}
-            className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1.5 -my-1 -mx-1 scrollbar-none flex-1 min-w-0 select-none data-[dragging=true]:cursor-grabbing [&[data-dragging=true]_*]:cursor-grabbing"
+            className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1 -my-1.5 scrollbar-none flex-1 min-w-0 select-none data-[dragging=true]:cursor-grabbing [&[data-dragging=true]_*]:cursor-grabbing"
           >
             <div className="flex gap-1.5 items-center shrink-0 relative">
-              {accounts
-                .filter(a => !a.isArchived)
-                .map(acc => {
+              {visibleAccounts.map(acc => {
                   const isSelected = selectedAccountId === acc.id;
                   const AccIcon = getIcon(acc.icon);
                   const iconOnDarkBg = isSelected
                     ? resolvedTheme === 'light'
                     : resolvedTheme === 'dark';
                   const iconColor = resolveAccountColor(acc, iconOnDarkBg);
+                  const sharedWith = getSharedWithMembers(acc, currentUser?.uid);
+                  const sharedLabel = formatSharedWithLabel(acc, currentUser?.uid, language);
 
                   return (
                     <motion.button
@@ -1196,9 +1628,11 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                           : 'border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/80 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300'
                       }`}
                       title={
-                        acc.isDefault
-                          ? 'Default Account (Pinned) · Tap to select'
-                          : 'Tap to select account'
+                        acc.isShared && sharedLabel
+                          ? `${acc.name} · ${sharedLabel}`
+                          : acc.isDefault
+                          ? isIt ? 'Conto predefinito (fissato) · Tocca per selezionare' : 'Default Account (Pinned) · Tap to select'
+                          : isIt ? 'Tocca per selezionare il conto' : 'Tap to select account'
                       }
                     >
                       {isSelected && (
@@ -1217,10 +1651,34 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                           style={{ color: iconColor }}
                         />
                         <span>{acc.name}</span>
+                        {acc.isShared &&
+                          (sharedWith.length > 0 ? (
+                            <SharedAvatarStack
+                              members={sharedWith}
+                              size="xs"
+                              max={2}
+                              ringClassName={
+                                isSelected
+                                  ? 'ring-2 ring-zinc-950 dark:ring-zinc-100'
+                                  : 'ring-2 ring-zinc-50 dark:ring-zinc-800'
+                              }
+                            />
+                          ) : (
+                            <Users
+                              className={`w-3 h-3 shrink-0 ${
+                                isSelected ? 'text-indigo-300 dark:text-indigo-600' : 'text-indigo-600 dark:text-indigo-400'
+                              }`}
+                            />
+                          ))}
                       </span>
                     </motion.button>
                   );
                 })}
+              {visibleAccounts.length === 0 && (
+                <span className="text-[11px] text-zinc-400 dark:text-zinc-500 italic px-1 whitespace-nowrap">
+                  {isIt ? 'Nessun conto in Quick Log' : 'No accounts in Quick Log'}
+                </span>
+              )}
             </div>
           </div>
         </LayoutGroup>
@@ -1236,45 +1694,53 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
 
     return (
       <div
-        className={`rounded-2xl py-2 px-3 sm:py-2.5 sm:px-3.5 text-center select-none shadow-2xs relative transition-all space-y-1.5 ${
+        className={`rounded-2xl py-2 px-3 sm:py-2.5 sm:px-3.5 text-center select-none shadow-2xs relative transition-colors space-y-1.5 ${
           zeroWarning
-            ? 'bg-red-50 dark:bg-red-950/40 border-2 border-red-300 dark:border-red-800 animate-pulse'
+            ? 'bg-red-50 dark:bg-red-950/40 border-2 border-red-400 dark:border-red-700'
             : 'bg-zinc-50 dark:bg-zinc-950/80 border border-zinc-200/90 dark:border-zinc-800'
         }`}
       >
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
-            key={zeroWarning ? 'zero-warn' : txType}
+            key={zeroWarning ? 'zero-warn' : intakeFeedback ? `intake-${intakeFeedback}` : txType}
             initial={{ opacity: 0, y: 4, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.96 }}
             transition={{ type: 'spring', stiffness: 460, damping: 30 }}
-            className="text-[9px] sm:text-[10px] font-mono uppercase tracking-wider text-zinc-400 dark:text-zinc-500 block"
+            className={`text-[9px] sm:text-[10px] font-mono uppercase tracking-wider block truncate px-2 ${
+              zeroWarning
+                ? 'text-red-600 dark:text-red-400 font-bold'
+                : intakeFeedback
+                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                : 'text-zinc-400 dark:text-zinc-500'
+            }`}
           >
             {zeroWarning
-              ? '⚠️ Please enter amount first'
+              ? (language === 'it' ? 'Inserisci prima l’importo' : 'Please enter amount first')
+              : intakeFeedback
+              ? intakeFeedback
               : txType === 'expense'
-              ? 'Expense'
+              ? (language === 'it' ? 'Uscita' : 'Expense')
               : txType === 'income'
-              ? 'Income'
-              : 'Transfer'}
+              ? (language === 'it' ? 'Entrata' : 'Income')
+              : (language === 'it' ? 'Trasferimento' : 'Transfer')}
           </motion.span>
         </AnimatePresence>
 
-        <div className="relative flex items-center justify-center">
-          <div className="text-2xl sm:text-4xl font-mono font-bold tracking-tight text-zinc-950 dark:text-white tabular-nums flex items-center justify-center gap-1.5">
+        <div className="relative flex items-center justify-center min-h-[42px] sm:min-h-[48px]">
+          <div className="px-16 sm:px-20 text-2xl sm:text-4xl font-mono font-bold tracking-tight text-zinc-950 dark:text-white tabular-nums flex items-center justify-center gap-1.5 min-w-0">
             <span>{formattedPosDisplay}</span>
             {txType !== 'transfer' ? (
               <button
                 type="button"
                 onClick={() => setIsCurrencyPickerOpen(true)}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-base sm:text-xl font-semibold transition-colors cursor-pointer min-h-[36px] ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-base sm:text-xl font-semibold transition-colors cursor-pointer min-h-[36px] shrink-0 ${
                   isForeignCurrency
                     ? 'bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 border-transparent shadow-xs'
                     : 'bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'
                 }`}
-                title="Change transaction currency"
-                aria-label="Change transaction currency"
+                title={isIt ? 'Cambia valuta del movimento' : 'Change transaction currency'}
+                aria-label={isIt ? 'Cambia valuta del movimento' : 'Change transaction currency'}
               >
                 <span>{activeSymbol}</span>
                 {isForeignCurrency && activeSymbol !== selectedCurrency && (
@@ -1283,19 +1749,35 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                 <ChevronDown className="w-3.5 h-3.5 opacity-70" />
               </button>
             ) : (
-              <span className="text-lg sm:text-2xl font-semibold text-zinc-400 dark:text-zinc-500">
+              <span className="text-lg sm:text-2xl font-semibold text-zinc-400 dark:text-zinc-500 shrink-0">
                 {activeSymbol}
               </span>
             )}
           </div>
 
-          {cents > 0 && (
+          {cents > 0 ? (
             <button
               type="button"
               onClick={handleClear}
-              className="absolute right-0 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-400 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg px-2 py-1 shadow-xs transition-colors cursor-pointer"
+              className="absolute right-0 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-400 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 min-h-[36px] shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              Clear
+              {isIt ? 'Azzera' : 'Clear'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handlePasteFromClipboard}
+              disabled={isPasting}
+              className="absolute right-0.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 hover:text-zinc-950 dark:hover:text-white px-2 py-1.5 min-h-[36px] rounded-lg active:scale-95 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+              title={isIt ? 'Incolla importo o esercente dagli appunti' : 'Paste expense amount or merchant from clipboard'}
+              aria-label={t.quickLog.pasteShortcut}
+            >
+              {isPasting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{t.quickLog.pasteShortcut}</span>
             </button>
           )}
         </div>
@@ -1308,7 +1790,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                 {fxLoading ? (
                   <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400 font-mono">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>Fetching {txDate} rate...</span>
+                    <span>{isIt ? `Carico tasso ${txDate}...` : `Fetching ${txDate} rate...`}</span>
                   </span>
                 ) : (
                   <span className="font-mono text-zinc-600 dark:text-zinc-300 truncate">
@@ -1332,10 +1814,10 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                     setIsEditingRate(prev => !prev);
                   }}
                   className="px-2 py-0.5 rounded-lg bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
-                  title="Edit exchange rate manually"
+                  title={isIt ? 'Modifica tasso manualmente' : 'Edit exchange rate manually'}
                 >
                   <Edit2 className="w-2.5 h-2.5" />
-                  <span>{isEditingRate ? 'Done' : 'Rate'}</span>
+                  <span>{isEditingRate ? t.common.done : (isIt ? 'Tasso' : 'Rate')}</span>
                 </button>
                 <button
                   type="button"
@@ -1345,7 +1827,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                     setFxRefreshKey(k => k + 1);
                   }}
                   className="p-1 rounded-lg bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-zinc-900 dark:hover:text-white cursor-pointer"
-                  title={`Refresh rate for ${txDate}`}
+                  title={isIt ? `Aggiorna tasso per ${txDate}` : `Refresh rate for ${txDate}`}
                 >
                   <RefreshCw className={`w-3 h-3 ${fxLoading ? 'animate-spin' : ''}`} />
                 </button>
@@ -1353,9 +1835,9 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                   type="button"
                   onClick={() => setSelectedCurrency(mainCurrency)}
                   className="px-1.5 py-0.5 rounded-lg text-[10px] font-semibold text-zinc-500 hover:text-zinc-900 dark:hover:text-white cursor-pointer"
-                  title={`Reset to ${mainCurrency}`}
+                  title={isIt ? `Ripristina ${mainCurrency}` : `Reset to ${mainCurrency}`}
                 >
-                  Reset
+                  {isIt ? 'Ripristina' : 'Reset'}
                 </button>
               </div>
             </div>
@@ -1388,7 +1870,11 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                 <AlertTriangle className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
                   {fxRate && fxRate > 0
-                    ? 'Using cached fallback rate · Unconfirmed (editable later)'
+                    ? isIt
+                      ? 'Tasso salvato non confermato (modificabile dopo)'
+                      : 'Using cached fallback rate · Unconfirmed (editable later)'
+                    : isIt
+                    ? 'Tasso non disponibile · Inserisci a mano o salva (1:1)'
                     : 'Rate unavailable · Enter manual rate or save unconfirmed (1:1 fallback)'}
                 </span>
               </div>
@@ -1412,7 +1898,9 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                 }}
                 className="text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-400 hover:underline cursor-pointer"
               >
-                {showTransferDiff ? '− Exact match (no fee/diff)' : '+ Different received amount / FX fee'}
+                {showTransferDiff
+                  ? isIt ? '− Importo esatto (nessuna commissione)' : '− Exact match (no fee/diff)'
+                  : isIt ? '+ Importo ricevuto diverso / commissione' : '+ Different received amount / FX fee'}
               </button>
               {showTransferDiff && Math.abs(transferDiff) > 0.0001 && (
                 <span className="font-mono text-[10.5px] font-semibold text-amber-700 dark:text-amber-400">
@@ -1424,13 +1912,18 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
             {showTransferDiff && (
               <div className="flex items-center gap-2 bg-white dark:bg-zinc-900 p-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700">
                 <span className="text-[10px] font-semibold text-zinc-500 shrink-0 pl-1">
-                  Received ({mainCurrencySymbol}):
+                  {isIt ? 'Ricevuto' : 'Received'} ({mainCurrencySymbol}):
                 </span>
                 <input
                   type="text"
                   inputMode="decimal"
                   value={transferReceivedStr}
                   onChange={e => setTransferReceivedStr(normalizeDecimalInput(e.target.value))}
+                  onBlur={() => {
+                    if (transferReceivedStr.trim()) {
+                      setTransferReceivedStr(roundDecimalString(transferReceivedStr, true));
+                    }
+                  }}
                   placeholder="0,00"
                   className="flex-1 min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg font-mono text-xs font-bold text-zinc-950 dark:text-white focus:outline-none focus:border-indigo-500"
                 />
@@ -1443,69 +1936,80 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   };
 
   // 4b. Nearby Venue Auto-Suggestion & 1-Tap Switcher
-  const renderNearbyVenues = () => {
+  const renderNearbyVenues = (layoutVariant: 'mobile' | 'desktop') => {
     if (txType === 'transfer') return null;
     if (!isDetectingLocation && nearbyVenues.length === 0 && !selectedVenue) return null;
 
     return (
-      <div className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1.5 -my-1 -mx-1 scrollbar-none text-xs min-w-0 max-w-full">
+      <div className="flex items-center gap-1 text-xs min-w-0 max-w-full">
         <div
           className="flex items-center gap-1 text-zinc-500 dark:text-zinc-400 shrink-0 select-none cursor-help"
-          title="Nearby stores & venues detected via your device GPS"
+          title={isIt ? 'Negozi e luoghi vicini rilevati tramite GPS' : 'Nearby stores & venues detected via your device GPS'}
         >
           <MapPin className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-          <span className="text-[10px] uppercase font-bold tracking-wider">Nearby:</span>
+          <span className="text-[10px] uppercase font-bold tracking-wider">{isIt ? 'Vicini:' : 'Nearby:'}</span>
         </div>
 
-        {isDetectingLocation && nearbyVenues.length === 0 && (
-          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 italic shrink-0 flex items-center gap-1">
-            <Loader2 className="w-2.5 h-2.5 animate-spin" /> Detecting venue...
-          </span>
-        )}
+        <LayoutGroup id={`quicklog-nearby-venues-${isModal ? 'modal' : 'inline'}-${layoutVariant}`}>
+          <div
+            onWheel={handleHorizontalWheel}
+            onPointerDown={handleRailPointerDown}
+            onClickCapture={handleRailClickCapture}
+            className="flex items-center gap-1.5 overflow-x-auto py-1.5 px-1 -my-1.5 scrollbar-none flex-1 min-w-0 select-none data-[dragging=true]:cursor-grabbing [&[data-dragging=true]_*]:cursor-grabbing"
+          >
+            {isDetectingLocation && nearbyVenues.length === 0 && (
+              <span className="text-[11px] text-zinc-400 dark:text-zinc-500 italic shrink-0 flex items-center gap-1 whitespace-nowrap">
+                <Loader2 className="w-2.5 h-2.5 animate-spin" /> {isIt ? 'Ricerca luogo...' : 'Detecting venue...'}
+              </span>
+            )}
 
-        <LayoutGroup id="quicklog-nearby-venues">
-          <div className="flex items-center gap-1.5">
-            {nearbyVenues.map(venue => {
-              const isSelected = selectedVenue?.name === venue.name;
-              return (
-                <motion.button
-                  key={venue.placeId || venue.name}
-                  layout="position"
-                  whileTap={{ scale: 0.93 }}
-                  transition={{ type: 'spring', stiffness: 480, damping: 30, mass: 0.72 }}
-                  type="button"
-                  onClick={() => {
-                    if (isSelected) {
-                      setSelectedVenue(null);
-                    } else {
-                      setSelectedVenue(venue);
+            <div className="flex items-center gap-1.5 shrink-0 relative">
+              {nearbyVenues.map(venue => {
+                const isSelected = selectedVenue?.name === venue.name;
+                return (
+                  <motion.button
+                    key={venue.placeId || venue.name}
+                    layout="position"
+                    whileTap={{ scale: 0.93 }}
+                    transition={{ type: 'spring', stiffness: 480, damping: 30, mass: 0.72 }}
+                    type="button"
+                    onClick={() => {
+                      if (isSelected) {
+                        setSelectedVenue(null);
+                      } else {
+                        setSelectedVenue(venue);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors duration-150 flex items-center shrink-0 cursor-pointer select-none ${
+                      isSelected
+                        ? 'bg-sky-500 dark:bg-sky-600 text-white shadow-xs ring-2 ring-sky-300 dark:ring-sky-700'
+                        : 'bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-900 dark:text-sky-300 border border-sky-200/90 dark:border-sky-800/60 shadow-2xs'
+                    }`}
+                    title={
+                      isIt
+                        ? `Tocca per ${isSelected ? 'deselezionare' : 'selezionare'} ${venue.name}`
+                        : `Tap to ${isSelected ? 'unselect' : 'select'} ${venue.name}`
                     }
-                  }}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors duration-150 flex items-center shrink-0 cursor-pointer select-none ${
-                    isSelected
-                      ? 'bg-sky-500 dark:bg-sky-600 text-white shadow-xs ring-2 ring-sky-300 dark:ring-sky-700'
-                      : 'bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-900 dark:text-sky-300 border border-sky-200/90 dark:border-sky-800/60 shadow-2xs'
-                  }`}
-                  title={`Tap to ${isSelected ? 'unselect' : 'select'} ${venue.name}`}
-                >
-                  <span>{venue.name}</span>
-                  <AnimatePresence initial={false}>
-                    {isSelected && (
-                      <motion.span
-                        key="venue-check"
-                        initial={{ width: 0, opacity: 0, scale: 0.4, marginLeft: 0 }}
-                        animate={{ width: 'auto', opacity: 1, scale: 1, marginLeft: 4 }}
-                        exit={{ width: 0, opacity: 0, scale: 0.4, marginLeft: 0 }}
-                        transition={{ type: 'spring', stiffness: 520, damping: 32, mass: 0.65 }}
-                        className="inline-flex items-center justify-center overflow-hidden shrink-0"
-                      >
-                        <Check className="w-3 h-3 text-white stroke-[2.5]" />
-                      </motion.span>
-                    )}
-                  </AnimatePresence>
-                </motion.button>
-              );
-            })}
+                  >
+                    <span>{venue.name}</span>
+                    <AnimatePresence initial={false}>
+                      {isSelected && (
+                        <motion.span
+                          key="venue-check"
+                          initial={{ width: 0, opacity: 0, scale: 0.4, marginLeft: 0 }}
+                          animate={{ width: 'auto', opacity: 1, scale: 1, marginLeft: 4 }}
+                          exit={{ width: 0, opacity: 0, scale: 0.4, marginLeft: 0 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 32, mass: 0.65 }}
+                          className="inline-flex items-center justify-center overflow-hidden shrink-0"
+                        >
+                          <Check className="w-3 h-3 text-white stroke-[2.5]" />
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
+                  </motion.button>
+                );
+              })}
+            </div>
           </div>
         </LayoutGroup>
 
@@ -1515,7 +2019,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
             type="button"
             onClick={() => setSelectedVenue(null)}
             className="px-1.5 py-0.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 text-[10px] rounded-lg shrink-0 cursor-pointer"
-            title="Clear venue"
+            title={isIt ? 'Rimuovi luogo' : 'Clear venue'}
           >
             ✕
           </motion.button>
@@ -1564,7 +2068,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
         transition={{ type: 'spring', stiffness: 500, damping: 25 }}
         onClick={handleBackspace}
         className="h-9 sm:h-11 md:h-12 bg-zinc-100 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 active:bg-zinc-300 dark:active:bg-zinc-600 text-zinc-700 dark:text-zinc-300 rounded-xl sm:rounded-2xl flex items-center justify-center focus:outline-none shadow-2xs border border-transparent dark:border-zinc-700/40 cursor-pointer"
-        aria-label="Backspace"
+        aria-label={isIt ? 'Cancella cifra' : 'Backspace'}
       >
         ⌫
       </motion.button>
@@ -1577,25 +2081,19 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       <div className="flex items-center justify-between px-1">
         <span className="text-[10px] uppercase font-bold text-zinc-500 dark:text-zinc-400 tracking-wider">
           {txType === 'transfer'
-            ? 'Transfer To (Tap account to send)'
-            : 'Category (Tap category to log)'}
+            ? (language === 'it' ? 'Destinazione' : 'Transfer To')
+            : (language === 'it' ? 'Categoria' : 'Category')}
         </span>
 
-        {txType !== 'transfer' && (
+        {txType !== 'transfer' && openSettings && (
           <button
             type="button"
-            onClick={() => {
-              if (openSettings) {
-                openSettings('categories');
-              } else {
-                setIsCategoryManagerOpen(true);
-              }
-            }}
-            className="hidden sm:flex px-2.5 py-1 rounded-xl text-xs font-semibold border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-300 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white transition-all items-center gap-1 shadow-2xs"
-            title="Manage categories & subcategories"
+            onClick={() => navigateToSettings('categories')}
+            className="hidden sm:flex px-2.5 py-1 rounded-xl text-xs font-semibold border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-300 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white transition-all items-center gap-1 shadow-2xs cursor-pointer"
+            title={isIt ? 'Gestisci categorie e sottocategorie nelle Impostazioni' : 'Manage categories & subcategories in Settings'}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Manage Categories</span>
+            <span>{language === 'it' ? 'Gestisci Categorie' : 'Manage Categories'}</span>
           </button>
         )}
       </div>
@@ -1614,20 +2112,29 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
             <div className="flex items-center gap-2 truncate">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 dark:bg-emerald-600 shrink-0" />
               <span className="truncate">
-                Filtering: <strong className="font-mono font-bold tracking-wide">"{typeaheadQuery}"</strong>
+                {isIt ? 'Filtro:' : 'Filtering:'}{' '}
+                <strong className="font-mono font-bold tracking-wide">"{typeaheadQuery}"</strong>
               </span>
               <span className="text-[11px] opacity-75 shrink-0 tabular-nums">
-                ({matchedCategories.length} {matchedCategories.length === 1 ? 'match · Enter to log' : 'matches'})
+                ({matchedCategories.length}{' '}
+                {isIt
+                  ? matchedCategories.length === 1
+                    ? 'risultato · Invio per registrare'
+                    : 'risultati'
+                  : matchedCategories.length === 1
+                  ? 'match · Enter to log'
+                  : 'matches'}
+                )
               </span>
             </div>
             <button
               type="button"
               onClick={() => setTypeaheadQuery('')}
               className="inline-flex items-center gap-1 text-[11px] opacity-75 hover:opacity-100 px-1.5 py-0.5 rounded-lg cursor-pointer shrink-0 transition-opacity"
-              title="Cancel filtering"
+              title={isIt ? 'Annulla filtro' : 'Cancel filtering'}
             >
-              <span>Clear</span>
-              <kbd className="px-1 py-0.2 rounded bg-white/15 dark:bg-zinc-950/15 font-mono text-[10px]">Esc</kbd>
+              <span>{isIt ? 'Azzera' : 'Clear'}</span>
+              <kbd className="px-1 py-0.5 rounded bg-white/15 dark:bg-zinc-950/15 font-mono text-[10px]">Esc</kbd>
             </button>
           </motion.div>
         )}
@@ -1636,10 +2143,11 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       {txType === 'transfer' ? (
         <LayoutGroup id={`quicklog-transfer-accounts-${isModal ? 'modal' : 'inline'}-${layoutVariant}`}>
           <div className="grid grid-cols-3 md:grid-cols-2 lg:grid-cols-3 gap-1.5 sm:gap-2 lg:gap-2.5 max-h-[440px] overflow-y-auto p-1.5 -m-1">
-            {accounts
-              .filter(a => !a.isArchived && a.id !== selectedAccountId)
+            {visibleAccounts
+              .filter(a => a.id !== selectedAccountId)
               .map(acc => {
                 const Icon = getIcon(acc.icon, Landmark);
+                const sharedWith = getSharedWithMembers(acc, currentUser?.uid);
                 return (
                   <motion.button
                     key={acc.id}
@@ -1649,7 +2157,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                     type="button"
                     onClick={() => handleTapDestinationAccount(acc.id)}
                     className="px-2 py-1.5 sm:px-3 sm:py-2.5 rounded-xl sm:rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 hover:bg-indigo-600 hover:text-white text-indigo-950 dark:text-indigo-200 text-left transition-colors shadow-2xs group flex items-center gap-1.5 sm:gap-2.5 select-none min-h-[44px] sm:min-h-[50px] cursor-pointer"
-                    title={`Transfer to ${acc.name}`}
+                    title={isIt ? `Trasferisci su ${acc.name}` : `Transfer to ${acc.name}`}
                   >
                     <div className="w-6.5 h-6.5 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 group-hover:bg-indigo-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
                       <Icon
@@ -1658,9 +2166,24 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                       />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[10.5px] sm:text-[13px] font-bold leading-tight line-clamp-1">{acc.name}</div>
+                      <div className="text-[10.5px] sm:text-[13px] font-bold leading-tight line-clamp-1 flex items-center gap-1.5">
+                        <span className="truncate">{acc.name}</span>
+                        {acc.isShared &&
+                          (sharedWith.length > 0 ? (
+                            <SharedAvatarStack
+                              members={sharedWith}
+                              size="xs"
+                              max={2}
+                              ringClassName="ring-2 ring-indigo-50 dark:ring-indigo-950"
+                            />
+                          ) : (
+                            <Users className="w-3 h-3 shrink-0 opacity-75" />
+                          ))}
+                      </div>
                       <div className="text-[9px] uppercase font-mono opacity-60">
-                        Send
+                        {isIt
+                          ? acc.isShared ? 'Invia · Condiviso' : 'Invia'
+                          : acc.isShared ? 'Send · Shared' : 'Send'}
                       </div>
                     </div>
                   </motion.button>
@@ -1671,7 +2194,10 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       ) : (
         /* Main Categories Grid: Instant 1-Tap Commit + Inline Subcategory Expansion directly beneath clicked card */
         <LayoutGroup id={`quicklog-categories-${isModal ? 'modal' : 'inline'}-${layoutVariant}`}>
-          <div className="grid grid-cols-3 md:grid-cols-2 lg:grid-cols-3 gap-1.5 sm:gap-2 lg:gap-2.5 max-h-[440px] overflow-y-auto p-1.5 -m-1">
+          <div
+            ref={layoutVariant === 'mobile' ? mobileCatGridRef : undefined}
+            className="grid grid-cols-3 md:grid-cols-2 lg:grid-cols-3 gap-1.5 sm:gap-2 lg:gap-2.5 max-h-[440px] overflow-y-auto p-1.5 -m-1"
+          >
             {activeMainCategories.map(cat => {
               const Icon = getIcon(cat.icon);
               const isSortLater = cat.isDefaultSortLater || cat.id === 'cat-sort-later';
@@ -1681,11 +2207,17 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
               // Duolingo-style Typeahead Highlight
               const isMatched = typeaheadQuery.length > 0 && matchedCategories.some(m => m.id === cat.id);
               const isDimmed = typeaheadQuery.length > 0 && !isMatched;
+              const catDisplayName = getLocalizedCategoryName(cat.id, cat.name, language);
+              const catBudget =
+                budgetSnapshot.enabled && txType === 'expense' && !isSortLater
+                  ? budgetSnapshot.categories[cat.id]
+                  : undefined;
 
               return (
                 <React.Fragment key={cat.id}>
                   <motion.button
                     layout="position"
+                    animate={{ scale: isMatched ? 1.02 : isDimmed ? 0.98 : 1 }}
                     whileTap={{ scale: 0.95 }}
                     transition={{ type: 'spring', stiffness: 450, damping: 30 }}
                     type="button"
@@ -1694,18 +2226,18 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                       setTypeaheadQuery('');
                       handleTapCategory(cat);
                     }}
-                    className={`px-2 py-1.5 sm:px-3 sm:py-2.5 rounded-xl sm:rounded-2xl border text-left flex items-center gap-1.5 sm:gap-2.5 transition-colors select-none shadow-2xs group relative min-h-[44px] sm:min-h-[50px] cursor-pointer ${
+                    className={`px-2 py-1.5 sm:px-3 sm:py-2.5 rounded-xl sm:rounded-2xl border text-left flex items-center gap-1.5 sm:gap-2.5 transition-colors select-none shadow-2xs group relative overflow-hidden min-h-[44px] sm:min-h-[50px] cursor-pointer ${
                       isMatched
-                        ? 'border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-400/90 dark:ring-emerald-500/90 bg-emerald-50/90 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 shadow-md scale-[1.03]'
+                        ? 'border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-400/90 dark:ring-emerald-500/90 bg-emerald-50/90 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 shadow-md'
                         : isDimmed
-                        ? 'opacity-25 grayscale-[50%] scale-[0.98]'
+                        ? 'opacity-25 grayscale-[50%]'
                         : isExpanded
                         ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 ring-2 ring-emerald-400 dark:ring-emerald-600'
                         : isSortLater
                         ? 'border-amber-400 dark:border-amber-500/80 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-950 dark:text-amber-200 font-bold ring-1 ring-amber-300 dark:ring-amber-700/60'
                         : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-800/80 hover:bg-zinc-100 dark:hover:bg-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 text-zinc-800 dark:text-zinc-200'
                     }`}
-                    title={isSortLater ? 'Log to Sort Later' : `Log to ${cat.name}`}
+                    title={isIt ? `Registra in ${catDisplayName}` : `Log to ${catDisplayName}`}
                   >
                     <div
                       className={`w-6.5 h-6.5 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 transition-colors ${
@@ -1719,85 +2251,126 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
                       <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                     </div>
                     <span className="text-[10.5px] sm:text-xs font-semibold leading-[1.15] flex-1 break-words line-clamp-2">
-                      {renderHighlightedName(cat.name, typeaheadQuery)}
+                      <span className="inline-flex items-center gap-1 flex-wrap">
+                        <span>{renderHighlightedName(catDisplayName, typeaheadQuery)}</span>
+                        {(sharedCategoryMembers[cat.id] || []).length > 0 && (
+                          <SharedAvatarStack members={sharedCategoryMembers[cat.id]} size="xs" max={2} />
+                        )}
+                      </span>
                       {subcategories.length > 0 && (
                         <span className="block text-[9px] font-normal text-zinc-400 dark:text-zinc-500 mt-0.5">
-                          {subcategories.length} {subcategories.length === 1 ? 'subcat' : 'subcats'}
+                          {subcategories.length} {isIt ? (subcategories.length === 1 ? 'sottocat.' : 'sottocat.') : (subcategories.length === 1 ? 'subcat' : 'subcats')}
                         </span>
                       )}
                     </span>
+                    {catBudget && (
+                      <BudgetProgressBar
+                        meter={catBudget}
+                        variant="edge"
+                        className="pointer-events-none absolute inset-x-0 bottom-0"
+                      />
+                    )}
                   </motion.button>
 
-                {/* Subcategory Snippet: Expands directly beneath clicked category card */}
+                {/* Subcategory Snippet: Expands directly beneath clicked category card with smooth spring */}
                 <AnimatePresence initial={false}>
                   {isExpanded && subcategories.length > 0 && (
                     <motion.div
                       key={`subcat-snippet-${cat.id}`}
                       ref={layoutVariant === 'mobile' ? mobileSnippetRef : desktopSnippetRef}
                       data-subcategory-snippet="true"
-                      initial={{ opacity: 0, y: -4, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                      transition={{ duration: 0.15, ease: EASE_SETTLE }}
-                      className="col-span-full my-2 p-3 sm:p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-lg border border-zinc-200 dark:border-zinc-700 ring-2 ring-emerald-500/20 dark:ring-emerald-500/30 z-20"
+                      layout="position"
+                      initial={{ opacity: 0, height: 0, scale: 0.96 }}
+                      animate={{ opacity: 1, height: 'auto', scale: 1 }}
+                      exit={{ opacity: 0, height: 0, scale: 0.96 }}
+                      transition={{ type: 'spring', stiffness: 380, damping: 28, mass: 0.8 }}
+                      className="col-span-full overflow-hidden z-20"
                     >
-                    <div className="flex items-center justify-between mb-2.5 px-0.5">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-                        <span>
-                          Select Subcategory for <strong className="text-zinc-950 dark:text-white font-bold">{cat.name}</strong>:
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleDismissSubcategories}
-                          className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white px-2.5 py-1 rounded-xl bg-zinc-200/70 dark:bg-zinc-700/70 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors flex items-center gap-1 cursor-pointer"
-                          title="Keep movement categorized under general main category"
-                        >
-                          <span>Keep General</span>
-                          <Check className="w-3 h-3 text-emerald-500" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleDismissSubcategories}
-                          className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-1 rounded-lg hover:bg-zinc-200/50 dark:hover:bg-zinc-700/50 transition-colors cursor-pointer"
-                          title="Close"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {subcategories.map(sub => {
-                        const isSelected = expandedCategoryForSub.selectedSubId === sub.id;
-                        const isSubMatched = typeaheadQuery.length > 0 && matchedSubcategories.some(s => s.id === sub.id);
-                        const isSubDimmed = typeaheadQuery.length > 0 && !isSubMatched;
+                      <div className="py-1.5 px-0.5">
+                        <div className="p-3 sm:p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-lg border border-zinc-200 dark:border-zinc-700 ring-2 ring-emerald-500/20 dark:ring-emerald-500/30">
+                          <div className="flex items-center justify-between mb-2.5 px-0.5 gap-2">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                              <span className="truncate">
+                                {isIt ? 'Scegli sottocategoria per' : 'Select Subcategory for'}{' '}
+                                <strong className="text-zinc-950 dark:text-white font-bold">{catDisplayName}</strong>:
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <motion.button
+                                whileTap={{ scale: 0.94 }}
+                                transition={{ type: 'spring', stiffness: 480, damping: 28 }}
+                                type="button"
+                                onClick={handleDismissSubcategories}
+                                className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white px-2.5 py-1 rounded-xl bg-zinc-200/70 dark:bg-zinc-700/70 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                title={isIt ? 'Mantieni il movimento nella categoria principale' : 'Keep movement categorized under general main category'}
+                              >
+                                <span>{isIt ? 'Mantieni Generale' : 'Keep General'}</span>
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              </motion.button>
+                              <motion.button
+                                whileTap={{ scale: 0.9 }}
+                                transition={{ type: 'spring', stiffness: 480, damping: 28 }}
+                                type="button"
+                                onClick={handleDismissSubcategories}
+                                className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-1 rounded-lg hover:bg-zinc-200/50 dark:hover:bg-zinc-700/50 transition-colors cursor-pointer"
+                                title={t.common.close}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </motion.button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {subcategories.map((sub, subIdx) => {
+                              const isSelected = expandedCategoryForSub.selectedSubId === sub.id;
+                              const isSubMatched = typeaheadQuery.length > 0 && matchedSubcategories.some(s => s.id === sub.id);
+                              const isSubDimmed = typeaheadQuery.length > 0 && !isSubMatched;
+                              const subMembers = sharedSubcategoryMembers[sub.id] || [];
 
-                        return (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            onClick={() => {
-                              setTypeaheadQuery('');
-                              handleSelectSubcategory(sub.id);
-                            }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 select-none cursor-pointer active:scale-95 ${
-                              isSubMatched
-                                ? 'bg-emerald-600 dark:bg-emerald-500 text-white ring-2 ring-emerald-300 dark:ring-emerald-700 shadow-sm scale-[1.02]'
-                                : isSubDimmed
-                                ? 'opacity-25'
-                                : isSelected
-                                ? 'bg-emerald-600 dark:bg-emerald-500 text-white shadow-xs ring-2 ring-emerald-300 dark:ring-emerald-700 scale-[1.02] border border-transparent'
-                                : 'bg-white dark:bg-zinc-900 hover:bg-emerald-50 hover:border-emerald-300 dark:hover:bg-emerald-950/40 dark:hover:border-emerald-700 text-zinc-800 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white border border-zinc-200 dark:border-zinc-700 shadow-2xs'
-                            }`}
-                          >
-                            <TagIcon className="w-3 h-3 text-emerald-500 shrink-0" />
-                            {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            <span>{renderHighlightedName(sub.name, typeaheadQuery)}</span>
-                          </button>
-                        );
-                      })}
+                              return (
+                                <motion.button
+                                  key={sub.id}
+                                  type="button"
+                                  initial={{ opacity: 0, y: 6, scale: 0.92 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  whileTap={{ scale: 0.93 }}
+                                  transition={{
+                                    type: 'spring',
+                                    stiffness: 460,
+                                    damping: 26,
+                                    mass: 0.72,
+                                    delay: Math.min(subIdx * 0.02, 0.14),
+                                  }}
+                                  onClick={() => {
+                                    setTypeaheadQuery('');
+                                    handleSelectSubcategory(sub.id);
+                                  }}
+                                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 select-none cursor-pointer ${
+                                    isSubMatched
+                                      ? 'bg-emerald-600 dark:bg-emerald-500 text-white ring-2 ring-emerald-300 dark:ring-emerald-700 shadow-sm'
+                                      : isSubDimmed
+                                      ? 'opacity-25'
+                                      : isSelected
+                                      ? 'bg-emerald-600 dark:bg-emerald-500 text-white shadow-xs ring-2 ring-emerald-300 dark:ring-emerald-700 border border-transparent'
+                                      : 'bg-white dark:bg-zinc-900 hover:bg-emerald-50 hover:border-emerald-300 dark:hover:bg-emerald-950/40 dark:hover:border-emerald-700 text-zinc-800 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white border border-zinc-200 dark:border-zinc-700 shadow-2xs'
+                                  }`}
+                                >
+                                  <TagIcon className="w-3 h-3 text-emerald-500 shrink-0" />
+                                  {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                  <span>
+                                    {renderHighlightedName(
+                                      getLocalizedSubcategoryName(sub.id, sub.name, language),
+                                      typeaheadQuery
+                                    )}
+                                  </span>
+                                  {subMembers.length > 0 && (
+                                    <SharedAvatarStack members={subMembers} size="xs" max={2} />
+                                  )}
+                                </motion.button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       </div>
                     </motion.div>
                   )}
@@ -1807,17 +2380,19 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           })}
 
           {/* Manage / Add category button */}
-          <motion.button
-            layout="position"
-            whileTap={{ scale: 0.95 }}
-            transition={{ type: 'spring', stiffness: 450, damping: 30 }}
-            type="button"
-            onClick={() => setIsCategoryManagerOpen(true)}
-            className="px-2 py-1.5 sm:px-3 sm:py-2.5 rounded-xl sm:rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-300 bg-zinc-50/50 dark:bg-zinc-800/30 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white text-[10.5px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors min-h-[44px] sm:min-h-[50px] cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>Manage</span>
-          </motion.button>
+          {openSettings && (
+            <motion.button
+              layout="position"
+              whileTap={{ scale: 0.95 }}
+              transition={{ type: 'spring', stiffness: 450, damping: 30 }}
+              type="button"
+              onClick={() => navigateToSettings('categories')}
+              className="px-2 py-1.5 sm:px-3 sm:py-2.5 rounded-xl sm:rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-900 dark:hover:border-zinc-300 bg-zinc-50/50 dark:bg-zinc-800/30 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white text-[10.5px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-colors min-h-[44px] sm:min-h-[50px] cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>{isIt ? 'Gestisci' : 'Manage'}</span>
+            </motion.button>
+          )}
         </div>
         </LayoutGroup>
       )}
@@ -1825,8 +2400,11 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
   );
 
   // 7. Optional Note & Date Accordion
-  const renderOptionalDetails = () => (
-    <div>
+  const renderOptionalDetails = () => {
+    const todayStr = getLocalTodayDateString();
+    const isFuture = txDate > todayStr;
+    return (
+    <div className="min-w-0 max-w-full">
       <button
         type="button"
         onClick={() => setShowOptionalDetails(!showOptionalDetails)}
@@ -1834,10 +2412,10 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       >
         <span>
           {showOptionalDetails
-            ? '− Hide Note / Date'
-            : `+ Note / Date (${
-                txDate === getLocalTodayDateString() ? 'Today' : txDate
-              })`}
+            ? isIt ? '− Nascondi Nota / Data' : '− Hide Note / Date'
+            : `+ ${isIt ? 'Nota / Data' : 'Note / Date'} (${
+                txDate === todayStr ? t.common.today : txDate
+              }${isFuture ? ` · ${t.movements.futureBadge}` : ''})`}
         </span>
       </button>
 
@@ -1851,49 +2429,75 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
             transition={ACCORDION_TRANSITION}
             className="overflow-hidden"
           >
-            <div className="mt-1.5 p-2.5 bg-zinc-50 dark:bg-zinc-950 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-xs grid grid-cols-2 gap-2">
-              <div>
-                <input
-                  type="text"
-                  value={note}
-                  onChange={e => setNote(e.target.value)}
-                  placeholder="Note / Merchant (optional)"
-                  className="w-full px-2.5 py-1.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-100"
-                />
+            <div className="mt-1.5 p-2.5 bg-zinc-50 dark:bg-zinc-950 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-xs space-y-2 min-w-0 max-w-full">
+              <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 min-w-0 max-w-full">
+                <div className="min-w-0">
+                  <input
+                    ref={noteInputRef}
+                    type="text"
+                    value={note}
+                    onChange={e => setNote(e.target.value)}
+                    placeholder={isIt ? 'Nota / Esercente (opzionale)' : 'Note / Merchant (optional)'}
+                    className="w-full min-w-0 max-w-full px-2.5 py-1.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-100"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <input
+                    type="date"
+                    value={txDate}
+                    onChange={e => setTxDate(e.target.value)}
+                    className="w-full min-w-0 max-w-full px-2.5 py-1.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-mono text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-100"
+                  />
+                </div>
               </div>
-              <div>
-                <input
-                  type="date"
-                  value={txDate}
-                  onChange={e => setTxDate(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-mono text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-100"
-                />
-              </div>
+              {isFuture && (
+                <p className="text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/50 rounded-xl px-2.5 py-1.5">
+                  {t.quickLog.futureDateHint}
+                </p>
+              )}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
     </div>
-  );
+    );
+  };
 
   return (
     <div
-      className={`bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 shadow-xl relative transition-colors min-w-0 max-w-full overflow-hidden ${
+      ref={panelRef}
+      className={`bg-white dark:bg-zinc-900 relative transition-colors min-w-0 max-w-full overflow-x-hidden ${
         isModal
-          ? 'w-full p-4 sm:p-6 max-h-[90vh] overflow-y-auto'
-          : 'p-2.5 sm:p-5 w-full mx-auto max-w-lg md:max-w-5xl'
+          ? 'w-full p-4 pt-2 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-6 flex-1 overflow-y-auto overscroll-contain'
+          : 'rounded-3xl border border-zinc-200/90 dark:border-zinc-800 shadow-xl overflow-hidden p-2.5 sm:p-5 w-full mx-auto max-w-lg md:max-w-5xl'
       }`}
     >
+      {onScanReceiptFiles && (
+        <input
+          ref={scanReceiptInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={(e) => {
+            const picked = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (picked.length > 0) {
+              onScanReceiptFiles(picked);
+            }
+          }}
+          className="hidden"
+        />
+      )}
       {/* Modal Top Header with Title and Close Button */}
       {isModal && (
         <div className="flex items-center justify-between pb-3 mb-3 border-b border-zinc-100 dark:border-zinc-800">
           <div className="flex items-center gap-2">
             <span className="font-bold text-sm sm:text-base text-zinc-950 dark:text-zinc-50">
-              {initialDate ? 'Log Movement' : 'Quick Log'}
+              {initialDate ? t.quickLog.logMovement : t.nav.quickLog}
             </span>
             {initialDate && (
               <span className="text-[11px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 px-2 py-0.5 rounded-lg font-semibold">
-                {initialDate === getLocalTodayDateString() ? 'Today' : initialDate}
+                {initialDate === getLocalTodayDateString() ? t.common.today : initialDate}
               </span>
             )}
           </div>
@@ -1902,7 +2506,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
               type="button"
               onClick={onClose}
               className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-              aria-label="Close"
+              aria-label={t.common.close}
             >
               <X className="w-4 h-4" />
             </button>
@@ -1917,7 +2521,7 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
         {renderTagsSection('mobile')}
         {renderAccountSelector('mobile')}
         {renderAmountDisplay()}
-        {renderNearbyVenues()}
+        {renderNearbyVenues('mobile')}
         {renderKeypad()}
         {renderCategories('mobile')}
         {renderOptionalDetails()}
@@ -1928,148 +2532,91 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
       {/* ========================================================================= */}
       <div className="hidden md:grid md:grid-cols-12 md:gap-6 md:items-start min-w-0 max-w-full">
         {/* Left Column: Fixed Keypad Panel */}
-        <div className="md:col-span-5 flex flex-col space-y-3">
+        <div className="md:col-span-5 flex flex-col space-y-3 min-w-0">
           {renderModeSwitcher('desktop')}
           {renderAmountDisplay()}
-          {renderNearbyVenues()}
+          {renderNearbyVenues('desktop')}
           {renderAccountSelector('desktop')}
           {renderKeypad()}
           {renderOptionalDetails()}
         </div>
 
         {/* Right Column: Tags & Categories */}
-        <div className="md:col-span-7 flex flex-col space-y-3 border-l border-zinc-100 dark:border-zinc-800 pl-6">
+        <div className="md:col-span-7 flex flex-col space-y-3 border-l border-zinc-100 dark:border-zinc-800 pl-6 min-w-0">
           {renderTagsSection('desktop')}
           {renderCategories('desktop')}
         </div>
       </div>
 
       {/* ========================================================================= */}
-      {/* BOTTOM POP-UP NOTE WITH EDIT & BIN DELETE BUTTONS (As requested by user!)  */}
+      {/* BOTTOM POP-UP NOTE WITH EDIT & BIN DELETE BUTTONS (Portaled above nav bar) */}
       {/* ========================================================================= */}
-      <AnimatePresence>
-        {bottomToast && (
-          <div className={`fixed ${isTouchDevice ? 'bottom-20' : 'bottom-6'} left-1/2 -translate-x-1/2 z-50 max-w-sm w-[92vw] sm:w-auto pointer-events-none`}>
-            <motion.div
-              key={bottomToast.tx.id}
-              initial={{ opacity: 0, y: 14, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 12, scale: 0.96 }}
-              transition={{ type: 'spring', stiffness: 450, damping: 28 }}
-              className="pointer-events-auto bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 px-3.5 py-2.5 rounded-2xl text-xs font-semibold shadow-2xl flex items-center gap-3 border border-zinc-800 dark:border-zinc-300 w-full justify-between"
-            >
-              <div className="flex items-center gap-2 truncate">
-                <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600 stroke-[2.5] shrink-0" />
-                <span className="truncate">
-                  Transaction logged · <strong className="font-mono">{bottomToast.amountStr}</strong> in {bottomToast.categoryName}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const latestTx = transactions.find(t => t.id === bottomToast.tx.id) || bottomToast.tx;
-                    setEditingTransaction(latestTx);
-                    setIsEditModalOpen(true);
-                    setBottomToast(null);
-                  }}
-                  className="px-2.5 py-1 rounded-xl bg-zinc-800 dark:bg-zinc-200 hover:bg-zinc-700 dark:hover:bg-zinc-300 text-white dark:text-zinc-950 font-bold text-xs shadow-xs transition-colors cursor-pointer"
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {bottomToast && (
+              <div
+                className={`fixed ${
+                  isTouchDevice
+                    ? 'bottom-[calc(6.125rem+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(6.625rem+env(safe-area-inset-bottom,0px))]'
+                    : 'bottom-6'
+                } left-1/2 -translate-x-1/2 z-[95] max-w-sm w-[92vw] sm:w-auto pointer-events-none`}
+              >
+                <motion.div
+                  ref={bottomToastBoxRef}
+                  key={bottomToast.tx.id}
+                  initial={{ opacity: 0, y: 14, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.96 }}
+                  transition={{ type: 'spring', stiffness: 450, damping: 28 }}
+                  className="pointer-events-auto bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 px-3.5 py-2.5 rounded-2xl text-xs font-semibold shadow-2xl flex items-center gap-3 border border-zinc-800 dark:border-zinc-300 w-full justify-between"
                 >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTxToDelete(bottomToast.tx);
-                    setBottomToast(null);
-                  }}
-                  className="p-1.5 text-zinc-400 hover:text-red-400 dark:hover:text-red-500 hover:bg-red-500/20 rounded-lg transition-colors cursor-pointer"
-                  title="Delete this transaction"
-                  aria-label="Delete movement"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                  <div className="flex items-center gap-2 truncate">
+                    <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600 stroke-[2.5] shrink-0" />
+                    <span className="truncate">
+                      {isIt ? 'Movimento registrato' : 'Transaction logged'} · <strong className="font-mono">{bottomToast.amountStr}</strong> {isIt ? 'in' : 'in'} {bottomToast.categoryName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const latestTx = transactions.find(t => t.id === bottomToast.tx.id) || bottomToast.tx;
+                        setEditingTransaction(latestTx);
+                        setIsEditModalOpen(true);
+                        setBottomToast(null);
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-zinc-800 dark:bg-zinc-200 hover:bg-zinc-700 dark:hover:bg-zinc-300 text-white dark:text-zinc-950 font-bold text-xs shadow-xs transition-colors cursor-pointer"
+                    >
+                      {t.common.edit}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTxToDelete(bottomToast.tx);
+                        setBottomToast(null);
+                      }}
+                      className="p-1.5 text-zinc-400 hover:text-red-400 dark:hover:text-red-500 hover:bg-red-500/20 rounded-lg transition-colors cursor-pointer"
+                      title={t.quickLog.deleteMovement}
+                      aria-label={t.quickLog.deleteMovement}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </motion.div>
               </div>
-            </motion.div>
-          </div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
 
       {/* Delete Confirmation Modal for Newly Logged Movement */}
-      <AnimatePresence>
-        {txToDelete && (
-          <motion.div
-            key="quicklog-delete-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={BACKDROP_TRANSITION}
-            onClick={e => {
-              if (e.target === e.currentTarget) setTxToDelete(null);
-            }}
-            className="fixed inset-0 z-50 overflow-y-auto bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 cursor-pointer"
-          >
-            <motion.div
-              key="quicklog-delete-card"
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 8 }}
-              transition={SPRING_MODAL}
-              onClick={e => e.stopPropagation()}
-              className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 shadow-2xl max-w-sm w-full p-5 relative text-zinc-900 dark:text-zinc-100 cursor-default"
-            >
-              <div className="flex items-center gap-3 mb-3 text-red-600 dark:text-red-400">
-                <div className="w-9 h-9 rounded-2xl bg-red-50 dark:bg-red-950/40 flex items-center justify-center shrink-0">
-                  <Trash2 className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm">Delete Movement</h3>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">This action cannot be undone.</p>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/60 mb-4 text-xs space-y-1">
-                <div className="font-bold text-zinc-950 dark:text-zinc-100">
-                  {txToDelete.note || (txToDelete.type === 'transfer' ? 'Transfer' : 'Expense')}
-                </div>
-                <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 text-[11px]">
-                  <span>{txToDelete.date}</span>
-                  <div className="text-right">
-                    <span className="font-mono font-bold tabular-nums text-zinc-950 dark:text-zinc-100 block">
-                      {formatCurrency(txToDelete.amount, txToDelete.mainCurrency || mainCurrency)}
-                    </span>
-                    {txToDelete.originalCurrency && txToDelete.originalCurrency !== (txToDelete.mainCurrency || mainCurrency) && (
-                      <span className="font-mono text-[10px] tabular-nums text-zinc-400">
-                        {formatCurrency(txToDelete.originalAmount ?? txToDelete.amount, txToDelete.originalCurrency)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTxToDelete(null)}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-xl text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteTransaction(txToDelete.id);
-                    setTxToDelete(null);
-                  }}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-red-600 hover:bg-red-700 active:scale-95 text-white transition-all shadow-xs cursor-pointer"
-                >
-                  Delete
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <DeleteMovementModal
+        isOpen={!!txToDelete}
+        transaction={txToDelete}
+        onClose={() => setTxToDelete(null)}
+        zIndexClass="z-[110]"
+      />
 
       {/* Transaction Edit Modal (Triggered by Edit button in bottom toast) */}
       <TransactionEditModal
@@ -2079,25 +2626,6 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           setEditingTransaction(null);
         }}
         transaction={editingTransaction}
-      />
-
-      {/* Unified Category Manager Modal */}
-      <CategoryCustomizerModal
-        isOpen={isCategoryManagerOpen}
-        onClose={() => setIsCategoryManagerOpen(false)}
-        initialKind={txType === 'income' ? 'income' : 'expense'}
-      />
-
-      {/* Tag Manager Modal */}
-      <TagManageModal
-        isOpen={isTagModalOpen}
-        onClose={() => setIsTagModalOpen(false)}
-      />
-
-      {/* Person & Debt Manager Modal */}
-      <PersonManageModal
-        isOpen={isPersonModalOpen}
-        onClose={() => setIsPersonModalOpen(false)}
       />
 
       {/* Per-Transaction Currency Selector */}
@@ -2110,8 +2638,8 @@ export const QuickLogPanel: React.FC<QuickLogPanelProps> = ({
           setFxSource('auto');
           setIsEditingRate(false);
         }}
-        title="Transaction Currency"
-        subtitle={`Converts automatically to ${mainCurrency} on ${txDate}`}
+        title={isIt ? 'Valuta Movimento' : 'Transaction Currency'}
+        subtitle={isIt ? `Conversione automatica in ${mainCurrency} il ${txDate}` : `Converts automatically to ${mainCurrency} on ${txDate}`}
         zIndexClass="z-[115]"
       />
     </div>

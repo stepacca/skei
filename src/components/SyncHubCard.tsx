@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import { useLedger } from '../context/LedgerContext';
-import { Cloud, Check, RefreshCw, AlertTriangle, Clock } from 'lucide-react';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { Cloud, CloudOff, Check, RefreshCw } from 'lucide-react';
 import { formatTime24 } from '../utils/format';
+import { ACCORDION_TRANSITION } from '../utils/motion';
 
 export const SyncHubCard: React.FC = () => {
   const {
@@ -11,14 +14,20 @@ export const SyncHubCard: React.FC = () => {
     syncStage,
     lastSyncedAt,
     syncNow,
+    language,
   } = useLedger();
+  const isIt = language === 'it';
 
+  const isOnline = useOnlineStatus();
   const [isSyncing, setIsSyncing] = useState(false);
 
   const handleManualSync = async () => {
     try {
       setIsSyncing(true);
-      await syncNow();
+      await Promise.all([
+        syncNow(),
+        new Promise(resolve => setTimeout(resolve, 320)),
+      ]);
     } catch {
       // Handled in context
     } finally {
@@ -27,21 +36,22 @@ export const SyncHubCard: React.FC = () => {
   };
 
   const formatLastSync = (date: Date | null): string => {
-    if (!date) return 'Just now';
+    if (!date) return isIt ? 'Adesso' : 'Just now';
     const seconds = Math.floor((new Date().getTime() - date.getTime()) / 1000);
-    if (seconds < 15) return 'Just now';
-    if (seconds < 60) return `${seconds}s ago`;
+    if (seconds < 15) return isIt ? 'Adesso' : 'Just now';
+    if (seconds < 60) return isIt ? `${seconds}s fa` : `${seconds}s ago`;
     const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m ago`;
+    if (minutes < 60) return isIt ? `${minutes}m fa` : `${minutes}m ago`;
     return formatTime24(date);
   };
 
-  const isSyncActive = cloudSyncStatus === 'syncing' || isSyncing;
+  const isOffline = !isOnline || cloudSyncStatus === 'offline';
+  const isSyncActive = isSyncing || (!isOffline && cloudSyncStatus === 'syncing');
 
   return (
     <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200/85 dark:border-zinc-800 p-4 sm:p-5 space-y-4 transition-colors">
-      {/* Header with User Info and Sync Status */}
-      <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-zinc-100 dark:border-zinc-800">
+      {/* Account Identity */}
+      <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           {currentUser?.photoURL ? (
             <img
@@ -51,95 +61,120 @@ export const SyncHubCard: React.FC = () => {
               referrerPolicy="no-referrer"
             />
           ) : (
-            <div className="w-10 h-10 rounded-xl bg-zinc-950 dark:bg-zinc-800 text-white flex items-center justify-center shrink-0">
-              <Cloud className="w-5 h-5 text-emerald-400 stroke-[2]" />
+            <div className="w-10 h-10 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 flex items-center justify-center shrink-0">
+              <Cloud className="w-4 h-4 stroke-[2]" />
             </div>
           )}
           <div className="min-w-0">
-            <h3 className="font-bold text-sm text-zinc-950 dark:text-white truncate">
-              {currentUser?.displayName || 'Cloud Synchronizer'}
+            <h3 className="font-semibold text-sm text-zinc-950 dark:text-white truncate">
+              {currentUser?.displayName || (isIt ? 'Account Google' : 'Google Account')}
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-              {currentUser?.email || 'Signed in with Google'}
+              {currentUser?.email || (isIt ? 'Accesso effettuato con Google' : 'Signed in with Google')}
             </p>
           </div>
         </div>
 
-        {/* Clean Status Readout */}
+        <button
+          type="button"
+          onClick={handleManualSync}
+          disabled={isSyncActive}
+          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors active:scale-95 disabled:opacity-60 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+          title={
+            isOffline
+              ? isIt
+                ? 'Riprova connessione cloud'
+                : 'Retry cloud connection'
+              : isIt
+              ? 'Controlla e sincronizza con il cloud'
+              : 'Check and sync with cloud'
+          }
+        >
+          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncActive ? 'animate-spin' : ''}`} />
+          <span>
+            {isSyncActive
+              ? isOffline
+                ? isIt
+                  ? 'Controllo'
+                  : 'Checking'
+                : isIt
+                ? 'Sincronizzo'
+                : 'Syncing'
+              : isOffline
+              ? isIt
+                ? 'Riprova'
+                : 'Retry'
+              : isIt
+              ? 'Sincronizza'
+              : 'Sync now'}
+          </span>
+        </button>
+      </div>
+
+      {/* Live Sync Progress (shown only while syncing) */}
+      <AnimatePresence initial={false}>
+        {isSyncActive && (
+          <motion.div
+            key="sync-progress-strip"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={ACCORDION_TRANSITION}
+            className="overflow-hidden"
+          >
+            <div className="pt-1 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-zinc-600 dark:text-zinc-300 truncate pr-2">
+                  {syncStage}
+                </span>
+                <span className="font-mono font-semibold text-zinc-950 dark:text-white tabular-nums shrink-0">
+                  {syncProgress}%
+                </span>
+              </div>
+              <div className="w-full bg-zinc-100 dark:bg-zinc-800 h-1.5 rounded-full overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-zinc-950 dark:bg-zinc-100 transition-all duration-300 ease-out"
+                  style={{ width: `${Math.max(8, syncProgress)}%` }}
+                />
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Quiet Unboxed Status Metadata */}
+      <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
         <div
-          className={`text-xs font-semibold flex items-center gap-1.5 shrink-0 ${
-            cloudSyncStatus === 'synced'
-              ? 'text-emerald-700 dark:text-emerald-400'
-              : cloudSyncStatus === 'syncing'
-              ? 'text-indigo-700 dark:text-indigo-400'
-              : 'text-amber-700 dark:text-amber-400'
+          className={`inline-flex items-center gap-1.5 font-medium ${
+            isOffline
+              ? 'text-amber-700 dark:text-amber-400'
+              : isSyncActive
+              ? 'text-zinc-900 dark:text-zinc-200'
+              : 'text-zinc-700 dark:text-zinc-300'
           }`}
         >
-          {cloudSyncStatus === 'synced' ? (
+          {isSyncActive ? (
             <>
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>In Sync</span>
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>{isIt ? 'Aggiornamento dati' : 'Updating records'}</span>
             </>
-          ) : cloudSyncStatus === 'syncing' ? (
+          ) : isOffline ? (
             <>
-              <RefreshCw className="w-3.5 h-3.5 animate-spin stroke-[2.5]" />
-              <span>Syncing</span>
+              <CloudOff className="w-3.5 h-3.5 shrink-0" />
+              <span>{isIt ? 'Coda offline' : 'Offline queue'}</span>
             </>
           ) : (
             <>
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Offline Queue</span>
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.25] shrink-0" />
+              <span>{isIt ? 'Aggiornato' : 'Up to date'}</span>
             </>
           )}
         </div>
+
+        <span className="tabular-nums text-[11px] text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
+          {isIt ? 'Ultima sincr.' : 'Last synced'} · {formatLastSync(lastSyncedAt)}
+        </span>
       </div>
-
-      {/* Real-time Progress Bar */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-medium text-zinc-700 dark:text-zinc-300">
-            {syncStage}
-          </span>
-          <span className="font-mono font-bold text-zinc-950 dark:text-white tabular-nums">
-            {syncProgress}%
-          </span>
-        </div>
-
-        <div className="w-full bg-zinc-100 dark:bg-zinc-800 h-2 rounded-full overflow-hidden">
-          <div
-            className={`h-full rounded-full transition-all duration-300 ease-out ${
-              cloudSyncStatus === 'synced'
-                ? 'bg-emerald-500'
-                : cloudSyncStatus === 'offline'
-                ? 'bg-amber-500'
-                : 'bg-indigo-500'
-            }`}
-            style={{ width: `${Math.max(5, syncProgress)}%` }}
-          />
-        </div>
-
-        <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 pt-0.5">
-          <span className="flex items-center gap-1.5">
-            <Clock className="w-3 h-3" />
-            <span>Last synced: {formatLastSync(lastSyncedAt)}</span>
-          </span>
-          <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
-            Firestore Cloud
-          </span>
-        </div>
-      </div>
-
-      {/* Manual Tap-to-Sync Button */}
-      <button
-        type="button"
-        onClick={handleManualSync}
-        disabled={isSyncActive}
-        className="w-full py-2.5 px-4 bg-zinc-950 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-950 rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer"
-        title="Force manual sync check with Google Cloud"
-      >
-        <RefreshCw className={`w-3.5 h-3.5 ${isSyncActive ? 'animate-spin' : ''}`} />
-        <span>{isSyncActive ? 'Synchronizing with Google Cloud...' : 'Sync Now'}</span>
-      </button>
     </div>
   );
 };

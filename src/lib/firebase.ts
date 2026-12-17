@@ -13,6 +13,7 @@ import {
   getFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  CACHE_SIZE_UNLIMITED,
   doc,
   getDocFromServer,
   waitForPendingWrites,
@@ -43,21 +44,13 @@ const isDefaultDb = !rawDbId || rawDbId === '(default)';
 
 let firestoreDb: ReturnType<typeof initializeFirestore>;
 try {
+  const localCache = persistentLocalCache({
+    cacheSizeBytes: CACHE_SIZE_UNLIMITED,
+    tabManager: persistentMultipleTabManager(),
+  });
   firestoreDb = isDefaultDb
-    ? initializeFirestore(app, {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      })
-    : initializeFirestore(
-        app,
-        {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
-        },
-        rawDbId
-      );
+    ? initializeFirestore(app, { localCache })
+    : initializeFirestore(app, { localCache }, rawDbId);
 } catch {
   // If already initialized in module lifecycle
   firestoreDb = isDefaultDb ? getFirestore(app) : getFirestore(app, rawDbId);

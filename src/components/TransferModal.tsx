@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useLedger } from '../context/LedgerContext';
 import { getIcon } from '../utils/icons';
@@ -10,9 +9,15 @@ import {
   normalizeDecimalInput,
   numberToInputString,
   getLocalTodayDateString,
+  round2,
+  roundDecimalString,
 } from '../utils/format';
-import { ACCORDION_TRANSITION, BACKDROP_TRANSITION, SPRING_MODAL } from '../utils/motion';
-import { X, ArrowRightLeft, Check } from 'lucide-react';
+import { TRANSLATIONS } from '../utils/i18n';
+import { ACCORDION_TRANSITION } from '../utils/motion';
+import { ResponsiveSheet } from './ResponsiveSheet';
+import { SharedAvatarStack } from './SharedAvatarStack';
+import { getSharedWithMembers } from '../utils/accountSharing';
+import { X, ArrowRightLeft, Check, Users } from 'lucide-react';
 
 interface TransferModalProps {
   isOpen: boolean;
@@ -28,7 +33,10 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   defaultToAccountId,
 }) => {
   const { resolvedTheme } = useTheme();
-  const { accounts, calculatedBalances, transferFunds, mainCurrencySymbol, formatCurrency, formatEUR } = useLedger();
+  const { currentUser, accounts, calculatedBalances, transferFunds, mainCurrencySymbol, formatCurrency, formatEUR, language } = useLedger();
+  const t = TRANSLATIONS[language];
+  const isIt = language === 'it';
+  const defaultNoteLabel = isIt ? 'Trasferimento tra conti' : 'Account transfer';
 
   const activeAccounts = accounts.filter(a => !a.isArchived);
 
@@ -45,40 +53,48 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   const [amountStr, setAmountStr] = useState<string>('');
   const [hasConversionDiff, setHasConversionDiff] = useState<boolean>(false);
   const [receivedAmountStr, setReceivedAmountStr] = useState<string>('');
-  const [note, setNote] = useState<string>('Account transfer');
+  const [note, setNote] = useState<string>(defaultNoteLabel);
   const [date, setDate] = useState<string>(() => getLocalTodayDateString());
   const [error, setError] = useState<string>('');
 
+  const activeAccountsRef = useRef(activeAccounts);
+  activeAccountsRef.current = activeAccounts;
+  const defaultNoteLabelRef = useRef(defaultNoteLabel);
+  defaultNoteLabelRef.current = defaultNoteLabel;
+
   useEffect(() => {
     if (!isOpen) return;
-    const validFrom = defaultFromAccountId && activeAccounts.some(a => a.id === defaultFromAccountId)
+    const currentAccounts = activeAccountsRef.current;
+    const validFrom = defaultFromAccountId && currentAccounts.some(a => a.id === defaultFromAccountId)
       ? defaultFromAccountId
-      : activeAccounts[0]?.id || '';
+      : currentAccounts[0]?.id || '';
 
-    const validTo = defaultToAccountId && activeAccounts.some(a => a.id === defaultToAccountId)
+    const validTo = defaultToAccountId && currentAccounts.some(a => a.id === defaultToAccountId)
       ? defaultToAccountId
-      : (activeAccounts.find(a => a.id !== validFrom)?.id || activeAccounts[1]?.id || validFrom);
+      : (currentAccounts.find(a => a.id !== validFrom)?.id || currentAccounts[1]?.id || validFrom);
 
     setFromAccountId(validFrom);
     setToAccountId(validTo);
     setAmountStr('');
-    setNote('Account transfer');
+    setNote(defaultNoteLabelRef.current);
     setDate(getLocalTodayDateString());
     setHasConversionDiff(false);
     setReceivedAmountStr('');
     setError('');
-  }, [isOpen, defaultFromAccountId, defaultToAccountId, accounts]);
+  }, [isOpen, defaultFromAccountId, defaultToAccountId]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, onClose]);
-
-  if (typeof document === 'undefined') return null;
 
   const fromAccount = activeAccounts.find(a => a.id === fromAccountId);
   const toAccount = activeAccounts.find(a => a.id === toAccountId);
@@ -86,12 +102,12 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   const fromBalance = fromAccount ? calculatedBalances[fromAccount.id] ?? fromAccount.initialBalance : 0;
   const toBalance = toAccount ? calculatedBalances[toAccount.id] ?? toAccount.initialBalance : 0;
 
-  const parsedAmount = parseItalianNumber(amountStr);
+  const parsedAmount = round2(parseItalianNumber(amountStr));
   const parsedReceived = hasConversionDiff && receivedAmountStr.trim()
-    ? parseItalianNumber(receivedAmountStr)
+    ? round2(parseItalianNumber(receivedAmountStr))
     : parsedAmount;
   const effectiveReceived = hasConversionDiff && parsedReceived > 0 ? parsedReceived : parsedAmount;
-  const conversionDiff = parsedAmount > 0 ? Number((parsedAmount - effectiveReceived).toFixed(2)) : 0;
+  const conversionDiff = parsedAmount > 0 ? round2(parsedAmount - effectiveReceived) : 0;
 
   const handleSwap = () => {
     const temp = fromAccountId;
@@ -102,19 +118,35 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (parsedAmount <= 0) {
-      setError(`Please enter an amount greater than ${formatCurrency(0)}.`);
+      setError(
+        isIt
+          ? `Inserisci un importo maggiore di ${formatCurrency(0)}.`
+          : `Please enter an amount greater than ${formatCurrency(0)}.`
+      );
       return;
     }
     if (hasConversionDiff && effectiveReceived <= 0) {
-      setError(`Please enter a received amount greater than ${formatCurrency(0)}.`);
+      setError(
+        isIt
+          ? `Inserisci un importo ricevuto maggiore di ${formatCurrency(0)}.`
+          : `Please enter a received amount greater than ${formatCurrency(0)}.`
+      );
       return;
     }
     if (fromAccountId === toAccountId) {
-      setError('Please choose two different accounts to transfer between.');
+      setError(
+        isIt
+          ? 'Scegli due conti diversi per il trasferimento.'
+          : 'Please choose two different accounts to transfer between.'
+      );
       return;
     }
     if (!fromAccountId || !toAccountId) {
-      setError('Please select valid accounts for the transfer.');
+      setError(
+        isIt
+          ? 'Seleziona conti validi per il trasferimento.'
+          : 'Please select valid accounts for the transfer.'
+      );
       return;
     }
 
@@ -126,69 +158,60 @@ export const TransferModal: React.FC<TransferModalProps> = ({
       amount: parsedAmount,
       receivedAmount: hasConversionDiff ? effectiveReceived : undefined,
       conversionDifference: hasDiff ? conversionDiff : undefined,
-      note: note.trim() || 'Account transfer',
+      note: note.trim() || defaultNoteLabel,
       date,
     });
 
     onClose();
   };
 
-  return createPortal(
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="transfer-modal-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={BACKDROP_TRANSITION}
-          onClick={e => {
-            if (e.target === e.currentTarget) onClose();
-          }}
-          className="fixed inset-0 z-50 overflow-y-auto bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6 cursor-pointer"
-        >
-          <motion.div
-            key="transfer-modal-card"
-            initial={{ opacity: 0, scale: 0.95, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            transition={SPRING_MODAL}
-            onClick={e => e.stopPropagation()}
-            className="bg-white dark:bg-zinc-900 rounded-3xl border border-zinc-200/90 dark:border-zinc-800 shadow-2xl max-w-md w-full p-5 sm:p-6 relative transition-colors cursor-default"
-          >
-            {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800 mb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-                  <ArrowRightLeft className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-zinc-950 dark:text-white">Move Money</h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">Instant transfer between your accounts</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                aria-label="Close transfer modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
+  return (
+    <ResponsiveSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-50"
+      maxWidthClass="sm:max-w-md"
+    >
+      <div className="p-4 pt-2 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-6 overflow-y-auto overflow-x-hidden flex-1 min-w-0">
+        {/* Header */}
+        <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800 mb-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+              <ArrowRightLeft className="w-4 h-4" />
             </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-zinc-950 dark:text-white">
+                {isIt ? 'Sposta Fondi' : 'Move Money'}
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {isIt ? 'Trasferimento istantaneo tra i tuoi conti' : 'Instant transfer between your accounts'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+            aria-label={t.common.close}
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
         {error && (
-          <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-xl text-xs text-red-700 dark:text-red-300">
+          <div role="alert" className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-xl text-xs text-red-700 dark:text-red-300">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} className="space-y-4 text-xs min-w-0">
           {/* Amount Input */}
           <div className="space-y-2">
             <div>
               <label className="block text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1">
-                {hasConversionDiff ? `Amount Sent (${mainCurrencySymbol})` : `Amount (${mainCurrencySymbol})`}
+                {hasConversionDiff
+                  ? `${isIt ? 'Importo Inviato' : 'Amount Sent'} (${mainCurrencySymbol})`
+                  : `${t.common.amount} (${mainCurrencySymbol})`}
               </label>
               <div className="relative">
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-mono text-zinc-400 dark:text-zinc-500 text-lg font-medium">
@@ -201,6 +224,11 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                   onChange={e => {
                     setAmountStr(normalizeDecimalInput(e.target.value));
                     setError('');
+                  }}
+                  onBlur={() => {
+                    if (amountStr.trim()) {
+                      setAmountStr(roundDecimalString(amountStr, true));
+                    }
                   }}
                   placeholder="0,00"
                   autoFocus
@@ -220,11 +248,17 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 }}
                 className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
               >
-                {hasConversionDiff ? '− Exact transfer (no conversion fee)' : '+ Record exchange fee / different received amount'}
+                {hasConversionDiff
+                  ? isIt
+                    ? '− Trasferimento esatto (nessuna commissione)'
+                    : '− Exact transfer (no conversion fee)'
+                  : isIt
+                  ? '+ Registra commissione / importo ricevuto diverso'
+                  : '+ Record exchange fee / different received amount'}
               </button>
               {hasConversionDiff && Math.abs(conversionDiff) > 0.0001 && (
                 <span className="text-[11px] font-mono font-semibold text-amber-700 dark:text-amber-400">
-                  Diff: {formatCurrency(conversionDiff)}
+                  {isIt ? 'Diff:' : 'Diff:'} {formatCurrency(conversionDiff)}
                 </span>
               )}
             </div>
@@ -241,7 +275,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 >
                   <div className="p-2.5 bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 rounded-2xl space-y-1.5">
                     <label className="block text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
-                      Amount Received ({mainCurrencySymbol})
+                      {isIt ? 'Importo Ricevuto' : 'Amount Received'} ({mainCurrencySymbol})
                     </label>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-zinc-400 dark:text-zinc-500 text-sm font-medium">
@@ -255,15 +289,26 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                           setReceivedAmountStr(normalizeDecimalInput(e.target.value));
                           setError('');
                         }}
+                        onBlur={() => {
+                          if (receivedAmountStr.trim()) {
+                            setReceivedAmountStr(roundDecimalString(receivedAmountStr, true));
+                          }
+                        }}
                         placeholder={amountStr || '0,00'}
                         className="w-full pl-9 pr-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl font-mono text-sm font-bold text-zinc-950 dark:text-white focus:outline-none focus:border-indigo-500 tabular-nums"
                       />
                     </div>
                     <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
                       {conversionDiff > 0
-                        ? `Records ${formatCurrency(conversionDiff)} fee / conversion loss.`
+                        ? isIt
+                          ? `Registra ${formatCurrency(conversionDiff)} come commissione / perdita cambio.`
+                          : `Records ${formatCurrency(conversionDiff)} fee / conversion loss.`
                         : conversionDiff < 0
-                        ? `Records ${formatCurrency(Math.abs(conversionDiff))} conversion gain.`
+                        ? isIt
+                          ? `Registra ${formatCurrency(Math.abs(conversionDiff))} come guadagno cambio.`
+                          : `Records ${formatCurrency(Math.abs(conversionDiff))} conversion gain.`
+                        : isIt
+                        ? 'Inserisci l’importo ricevuto per calcolare la differenza.'
                         : 'Enter received amount to auto-calculate conversion difference.'}
                     </p>
                   </div>
@@ -276,7 +321,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
           <div className="space-y-2 pt-1">
             <div>
               <label className="block text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1.5">
-                From Account
+                {isIt ? 'Conto di Partenza' : 'From Account'}
               </label>
               <div className="grid grid-cols-2 gap-1.5 max-h-32 overflow-y-auto pr-0.5">
                 {activeAccounts.map(acc => {
@@ -307,7 +352,27 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                         }}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold truncate">{acc.name}</div>
+                        <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                          <span className="truncate">{acc.name}</span>
+                          {acc.isShared &&
+                            (() => {
+                              const sharedWith = getSharedWithMembers(acc, currentUser?.uid);
+                              return sharedWith.length > 0 ? (
+                                <SharedAvatarStack
+                                  members={sharedWith}
+                                  size="xs"
+                                  max={2}
+                                  ringClassName={
+                                    isSelected
+                                      ? 'ring-2 ring-zinc-950 dark:ring-zinc-100'
+                                      : 'ring-2 ring-zinc-50 dark:ring-zinc-800'
+                                  }
+                                />
+                              ) : (
+                                <Users className="w-3 h-3 shrink-0 opacity-75" />
+                              );
+                            })()}
+                        </div>
                         <div className={`text-[10px] font-mono truncate ${isSelected ? 'text-zinc-300 dark:text-zinc-700' : 'text-zinc-500 dark:text-zinc-400'}`}>
                           {formatEUR(bal)}
                         </div>
@@ -326,7 +391,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 whileTap={{ scale: 0.85, rotate: 180 }}
                 transition={{ type: 'spring', stiffness: 500, damping: 25 }}
                 className="p-1.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-full text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white shadow-xs transition-colors cursor-pointer"
-                title="Swap accounts"
+                title={isIt ? 'Inverti conti' : 'Swap accounts'}
               >
                 <ArrowRightLeft className="w-3.5 h-3.5" />
               </motion.button>
@@ -334,7 +399,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
 
             <div>
               <label className="block text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1.5">
-                To Account
+                {isIt ? 'Conto di Destinazione' : 'To Account'}
               </label>
               <div className="grid grid-cols-2 gap-1.5 max-h-32 overflow-y-auto pr-0.5">
                 {activeAccounts.map(acc => {
@@ -360,7 +425,27 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                         style={!isSelected ? { color: resolveAccountColor(acc, resolvedTheme === 'dark') } : undefined}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold truncate">{acc.name}</div>
+                        <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                          <span className="truncate">{acc.name}</span>
+                          {acc.isShared &&
+                            (() => {
+                              const sharedWith = getSharedWithMembers(acc, currentUser?.uid);
+                              return sharedWith.length > 0 ? (
+                                <SharedAvatarStack
+                                  members={sharedWith}
+                                  size="xs"
+                                  max={2}
+                                  ringClassName={
+                                    isSelected
+                                      ? 'ring-2 ring-indigo-600 dark:ring-indigo-500'
+                                      : 'ring-2 ring-zinc-50 dark:ring-zinc-800'
+                                  }
+                                />
+                              ) : (
+                                <Users className="w-3 h-3 shrink-0 opacity-75" />
+                              );
+                            })()}
+                        </div>
                         <div className={`text-[10px] font-mono truncate ${isSelected ? 'text-indigo-100' : 'text-zinc-500 dark:text-zinc-400'}`}>
                           {formatEUR(bal)}
                         </div>
@@ -379,7 +464,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 <span className="text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1.5">
                   {(() => {
                     const FromIcon = getIcon(fromAccount.icon);
-                    return <FromIcon className="w-3 h-3 shrink-0" style={fromAccount.color ? { color: fromAccount.color } : undefined} />;
+                    return <FromIcon className="w-3 h-3 shrink-0" style={{ color: resolveAccountColor(fromAccount, resolvedTheme === 'dark') }} />;
                   })()}
                   <span>{fromAccount.name}:</span>
                 </span>
@@ -389,7 +474,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 <span className="text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1.5">
                   {(() => {
                     const ToIcon = getIcon(toAccount.icon);
-                    return <ToIcon className="w-3 h-3 shrink-0" style={toAccount.color ? { color: toAccount.color } : undefined} />;
+                    return <ToIcon className="w-3 h-3 shrink-0" style={{ color: resolveAccountColor(toAccount, resolvedTheme === 'dark') }} />;
                   })()}
                   <span>{toAccount.name}:</span>
                 </span>
@@ -399,28 +484,28 @@ export const TransferModal: React.FC<TransferModalProps> = ({
           )}
 
           {/* Note & Date */}
-          <div className="grid grid-cols-2 gap-2">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 min-w-0 max-w-full">
+            <div className="min-w-0">
               <label className="block text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1">
-                Note
+                {t.common.note}
               </label>
               <input
                 type="text"
                 value={note}
                 onChange={e => setNote(e.target.value)}
-                placeholder="e.g. Savings deposit"
-                className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
+                placeholder={isIt ? 'es. Trasferimento risparmi' : 'e.g. Savings deposit'}
+                className="w-full min-w-0 max-w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1">
-                Date
+                {t.common.date}
               </label>
               <input
                 type="date"
                 value={date}
                 onChange={e => setDate(e.target.value)}
-                className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-mono text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
+                className="w-full min-w-0 max-w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-mono text-zinc-950 dark:text-zinc-100 focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-400"
               />
             </div>
           </div>
@@ -432,7 +517,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
               onClick={onClose}
               className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all active:scale-[0.98] cursor-pointer"
             >
-              Cancel
+              {t.common.cancel}
             </button>
             <motion.button
               type="submit"
@@ -442,14 +527,11 @@ export const TransferModal: React.FC<TransferModalProps> = ({
               className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600 text-white disabled:opacity-40 transition-colors flex items-center justify-center gap-1.5 shadow-xs disabled:cursor-not-allowed cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              <span>Confirm Transfer</span>
+              <span>{isIt ? 'Conferma Trasferimento' : 'Confirm Transfer'}</span>
             </motion.button>
           </div>
         </form>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>,
-    document.body
+      </div>
+    </ResponsiveSheet>
   );
 };

@@ -1,4 +1,5 @@
 import { RecurringMovement, Transaction } from '../types';
+import { AppLanguage } from './i18n';
 
 /**
  * Format a YYYY-MM-DD Date object safely without timezone shift
@@ -178,23 +179,43 @@ export function createTransactionFromRecurring(
 /**
  * Format natural language frequency description
  */
-export function formatFrequencyLabel(rule: RecurringMovement): string {
+export function formatFrequencyLabel(rule: RecurringMovement, language: AppLanguage = 'en'): string {
   const interval = rule.interval || 1;
-  const daysOfWeek = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const daysOfWeek =
+    language === 'it'
+      ? ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato']
+      : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
   switch (rule.frequency) {
     case 'daily':
+      if (language === 'it') {
+        return interval === 1 ? 'Ogni giorno' : `Ogni ${interval} giorni`;
+      }
       return interval === 1 ? 'Every day' : `Every ${interval} days`;
 
     case 'weekly':
       if (rule.dayOfWeek !== undefined && daysOfWeek[rule.dayOfWeek]) {
+        if (language === 'it') {
+          return interval === 1
+            ? `Ogni settimana (${daysOfWeek[rule.dayOfWeek]})`
+            : `Ogni ${interval} settimane (${daysOfWeek[rule.dayOfWeek]})`;
+        }
         return interval === 1
           ? `Weekly on ${daysOfWeek[rule.dayOfWeek]}`
           : `Every ${interval} weeks on ${daysOfWeek[rule.dayOfWeek]}`;
       }
+      if (language === 'it') {
+        return interval === 1 ? 'Ogni settimana' : `Ogni ${interval} settimane`;
+      }
       return interval === 1 ? 'Every week' : `Every ${interval} weeks`;
 
     case 'monthly': {
+      if (language === 'it') {
+        const day = rule.dayOfMonth || 1;
+        return interval === 1
+          ? `Ogni mese il ${day}`
+          : `Ogni ${interval} mesi il ${day}`;
+      }
       const daySuffix = getDayOrdinal(rule.dayOfMonth || 1);
       return interval === 1
         ? `Monthly on the ${daySuffix}`
@@ -205,19 +226,27 @@ export function formatFrequencyLabel(rule: RecurringMovement): string {
       if (rule.startDate) {
         try {
           const d = parseDate(rule.startDate);
-          const monthName = d.toLocaleDateString('en-GB', { month: 'short' });
+          const monthName = d.toLocaleDateString(language === 'it' ? 'it-IT' : 'en-GB', { month: 'short' });
           const day = d.getDate();
+          if (language === 'it') {
+            return interval === 1
+              ? `Ogni anno il ${day} ${monthName}`
+              : `Ogni ${interval} anni il ${day} ${monthName}`;
+          }
           return interval === 1 ? `Yearly on ${day} ${monthName}` : `Every ${interval} years on ${day} ${monthName}`;
         } catch {}
+      }
+      if (language === 'it') {
+        return interval === 1 ? 'Ogni anno' : `Ogni ${interval} anni`;
       }
       return interval === 1 ? 'Every year' : `Every ${interval} years`;
     }
 
     case 'custom':
-      return `Every ${interval} days`;
+      return language === 'it' ? `Ogni ${interval} giorni` : `Every ${interval} days`;
 
     default:
-      return 'Scheduled';
+      return language === 'it' ? 'Programmato' : 'Scheduled';
   }
 }
 

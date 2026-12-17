@@ -33,6 +33,29 @@ service cloud.firestore {
     }
 
     // Entity Validation Helpers
+    function isValidBudgetConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['enabled', 'cycleStartDay'])
+        && cfg.keys().hasOnly([
+          'enabled',
+          'globalMonthlyLimit',
+          'cycleStartDay',
+          'includedAccountIds',
+          'preallocateRecurring',
+          'categoryLimits',
+          'tagBudgets',
+          'updatedAt'
+        ])
+        && cfg.enabled is bool
+        && (!('globalMonthlyLimit' in cfg) || cfg.globalMonthlyLimit == null || ((cfg.globalMonthlyLimit is number || cfg.globalMonthlyLimit is int) && cfg.globalMonthlyLimit >= 0))
+        && (cfg.cycleStartDay is int && cfg.cycleStartDay >= 1 && cfg.cycleStartDay <= 31)
+        && (!('includedAccountIds' in cfg) || (cfg.includedAccountIds is list && cfg.includedAccountIds.size() <= 100))
+        && (!('preallocateRecurring' in cfg) || cfg.preallocateRecurring is bool)
+        && (!('categoryLimits' in cfg) || (cfg.categoryLimits is map && cfg.categoryLimits.keys().size() <= 150))
+        && (!('tagBudgets' in cfg) || (cfg.tagBudgets is map && cfg.tagBudgets.keys().size() <= 150))
+        && (!('updatedAt' in cfg) || (cfg.updatedAt is string && cfg.updatedAt.size() <= 100));
+    }
+
     function isValidUser(data) {
       return data.keys().hasAll(['uid'])
         && data.uid is string
@@ -42,11 +65,18 @@ service cloud.firestore {
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
         && (!('currency' in data) || (data.currency is string && data.currency.size() <= 10))
         && (!('recentCurrencies' in data) || (data.recentCurrencies is list && data.recentCurrencies.size() <= 15))
+        && (!('defaultAccountId' in data) || (data.defaultAccountId is string && isValidId(data.defaultAccountId)))
+        && (!('hiddenQuickLogAccountIds' in data) || (data.hiddenQuickLogAccountIds is list && data.hiddenQuickLogAccountIds.size() <= 100))
+        && (!('includeSharedInTotals' in data) || data.includeSharedInTotals is bool)
         && (!('lastSyncedAt' in data) || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 100))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100))
         && (!('seedV2Applied' in data) || data.seedV2Applied is bool)
-        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool);
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+        && (!('onboardingStepIndex' in data) || (data.onboardingStepIndex is int && data.onboardingStepIndex >= 0 && data.onboardingStepIndex <= 20))
+        && (!('sharedAccountsIntroDismissed' in data) || data.sharedAccountsIntroDismissed is bool)
+        && (!('language' in data) || (data.language is string && data.language in ['en', 'it']))
+        && (!('budgetConfig' in data) || isValidBudgetConfig(data.budgetConfig));
     }
 
     function isValidAccount(data) {
@@ -61,11 +91,79 @@ service cloud.firestore {
         && (!('icon' in data) || (data.icon is string && data.icon.size() <= 50))
         && (!('isArchived' in data) || data.isArchived is bool)
         && (!('isDefault' in data) || data.isDefault is bool)
+        && (!('isHiddenInQuickLog' in data) || data.isHiddenInQuickLog is bool)
         && (!('order' in data) || data.order is number || data.order is int)
         && (!('lastReconciledAt' in data) || (data.lastReconciledAt is string && data.lastReconciledAt.size() <= 100))
         && (!('lastReconciledBalance' in data) || data.lastReconciledBalance is number || data.lastReconciledBalance is int)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidSharedAccount(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'type', 'initialBalance', 'memberUids', 'memberProfiles'])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerName', 'name', 'type', 'initialBalance',
+          'currency', 'color', 'icon', 'institution', 'isArchived',
+          'lastReconciledAt', 'lastReconciledBalance', 'memberUids',
+          'memberProfiles', 'activeInviteCode', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && isValidId(data.id)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 150))
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.type in ['checking', 'savings', 'credit', 'cash', 'investment']
+        && (data.initialBalance is number || data.initialBalance is int)
+        && (!('currency' in data) || (data.currency is string && data.currency.size() <= 10))
+        && (!('color' in data) || (data.color is string && data.color.size() <= 50))
+        && (!('icon' in data) || (data.icon is string && data.icon.size() <= 50))
+        && (!('institution' in data) || (data.institution is string && data.institution.size() <= 100))
+        && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('lastReconciledAt' in data) || (data.lastReconciledAt is string && data.lastReconciledAt.size() <= 100))
+        && (!('lastReconciledBalance' in data) || data.lastReconciledBalance is number || data.lastReconciledBalance is int)
+        && data.memberUids is list
+        && data.memberUids.size() >= 1 && data.memberUids.size() <= 15
+        && data.memberUids[0] is string
+        && data.ownerUid in data.memberUids
+        && data.memberProfiles is map
+        && data.memberProfiles.keys().size() <= 15
+        && data.ownerUid in data.memberProfiles
+        && data.memberProfiles[data.ownerUid] is map
+        && data.memberProfiles[data.ownerUid].role == 'owner'
+        && (!('activeInviteCode' in data) || (data.activeInviteCode is string && data.activeInviteCode.size() <= 64))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidAccountInvite(data) {
+      return data.keys().hasAll(['code', 'accountId', 'ownerUid', 'accountName', 'defaultRole', 'isActive', 'useCount', 'createdAt'])
+        && data.keys().hasOnly([
+          'code', 'accountId', 'ownerUid', 'ownerName', 'accountName',
+          'accountType', 'accountColor', 'accountIcon', 'currency',
+          'defaultRole', 'isActive', 'useCount', 'createdAt', 'updatedAt'
+        ])
+        && data.code is string && isValidId(data.code) && data.code.size() >= 6 && data.code.size() <= 64
+        && data.accountId is string && isValidId(data.accountId)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 150))
+        && data.accountName is string && data.accountName.size() > 0 && data.accountName.size() <= 100
+        && (!('accountType' in data) || data.accountType in ['checking', 'savings', 'credit', 'cash', 'investment'])
+        && (!('accountColor' in data) || (data.accountColor is string && data.accountColor.size() <= 50))
+        && (!('accountIcon' in data) || (data.accountIcon is string && data.accountIcon.size() <= 50))
+        && (!('currency' in data) || (data.currency is string && data.currency.size() <= 10))
+        && data.defaultRole in ['editor', 'manager']
+        && data.isActive is bool
+        && (data.useCount is int || data.useCount is number) && data.useCount >= 0
+        && data.createdAt is string && data.createdAt.size() <= 100
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidInviteRedemption(data) {
+      return data.keys().hasAll(['uid', 'code', 'accountId', 'redeemedAt'])
+        && data.keys().hasOnly(['uid', 'code', 'accountId', 'redeemedAt'])
+        && data.uid is string && isValidId(data.uid)
+        && data.code is string && isValidId(data.code) && data.code.size() <= 64
+        && data.accountId is string && isValidId(data.accountId)
+        && data.redeemedAt is string && data.redeemedAt.size() <= 100;
     }
 
     function isValidCategoryGroup(data) {
@@ -85,11 +183,12 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'emoji'])
         && data.id is string && isValidId(data.id)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
-        && data.emoji is string && data.emoji.size() <= 10
+        && data.emoji is string && data.emoji.size() <= 32
         && (!('description' in data) || (data.description is string && data.description.size() <= 255))
         && (!('budget' in data) || data.budget is number || data.budget is int)
         && (!('isPinnedAlwaysActive' in data) || data.isPinnedAlwaysActive is bool)
         && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('isHiddenInQuickLog' in data) || data.isHiddenInQuickLog is bool)
         && (!('order' in data) || data.order is number || data.order is int)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
@@ -99,7 +198,9 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'emoji'])
         && data.id is string && isValidId(data.id)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
-        && data.emoji is string && data.emoji.size() <= 10
+        && data.emoji is string && data.emoji.size() <= 32
+        && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('isHiddenInQuickLog' in data) || data.isHiddenInQuickLog is bool)
         && (!('order' in data) || data.order is number || data.order is int)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
@@ -132,12 +233,67 @@ service cloud.firestore {
         && (!('settledAt' in data) || (data.settledAt is string && data.settledAt.size() <= 100))
         && (!('settledRepaymentId' in data) || (data.settledRepaymentId is string && isValidId(data.settledRepaymentId)))
         && (!('varianceTag' in data) || (data.varianceTag is string && data.varianceTag.size() <= 50))
-        && (!('tags' in data) || data.tags is list)
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 25))
         && (!('location' in data) || (data.location is map && data.location.name is string && data.location.name.size() <= 255 && (data.location.lat is number || data.location.lat is int) && (data.location.lng is number || data.location.lng is int)))
         && (!('note' in data) || (data.note is string && data.note.size() <= 255))
         && (!('isNoteCustom' in data) || data.isNoteCustom is bool)
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
         && (!('recurringRuleId' in data) || (data.recurringRuleId is string && isValidId(data.recurringRuleId)))
+        && (!('sharedAccountId' in data) || (data.sharedAccountId is string && isValidId(data.sharedAccountId)))
+        && (!('createdByUid' in data) || (data.createdByUid is string && isValidId(data.createdByUid)))
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 150))
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && isValidId(data.updatedByUid)))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 150))
+        && (!('categorySnapshot' in data) || (
+          data.categorySnapshot is map
+          && data.categorySnapshot.keys().hasAll(['name', 'icon', 'color'])
+          && data.categorySnapshot.keys().hasOnly(['id', 'groupId', 'kind', 'name', 'icon', 'color'])
+          && (!('id' in data.categorySnapshot) || (data.categorySnapshot.id is string && isValidId(data.categorySnapshot.id)))
+          && (!('groupId' in data.categorySnapshot) || (data.categorySnapshot.groupId is string && isValidId(data.categorySnapshot.groupId)))
+          && (!('kind' in data.categorySnapshot) || data.categorySnapshot.kind in ['expense', 'income'])
+          && data.categorySnapshot.name is string && data.categorySnapshot.name.size() <= 100
+          && data.categorySnapshot.icon is string && data.categorySnapshot.icon.size() <= 50
+          && data.categorySnapshot.color is string && data.categorySnapshot.color.size() <= 50
+        ))
+        && (!('subcategorySnapshot' in data) || (
+          data.subcategorySnapshot is map
+          && data.subcategorySnapshot.keys().hasAll(['name'])
+          && data.subcategorySnapshot.keys().hasOnly(['id', 'name', 'icon'])
+          && (!('id' in data.subcategorySnapshot) || (data.subcategorySnapshot.id is string && isValidId(data.subcategorySnapshot.id)))
+          && data.subcategorySnapshot.name is string && data.subcategorySnapshot.name.size() <= 100
+          && (!('icon' in data.subcategorySnapshot) || (data.subcategorySnapshot.icon is string && data.subcategorySnapshot.icon.size() <= 50))
+        ))
+        && (!('tagSnapshots' in data) || (
+          data.tagSnapshots is map
+          && data.tagSnapshots.keys().size() <= 25
+        ))
+        && (!('owedByPersonSnapshot' in data) || (
+          data.owedByPersonSnapshot is map
+          && data.owedByPersonSnapshot.keys().hasAll(['name', 'emoji'])
+          && data.owedByPersonSnapshot.keys().hasOnly(['id', 'name', 'emoji'])
+          && (!('id' in data.owedByPersonSnapshot) || (data.owedByPersonSnapshot.id is string && isValidId(data.owedByPersonSnapshot.id)))
+          && data.owedByPersonSnapshot.name is string && data.owedByPersonSnapshot.name.size() <= 100
+          && data.owedByPersonSnapshot.emoji is string && data.owedByPersonSnapshot.emoji.size() <= 32
+        ))
+        && (!('fromAccountNameSnapshot' in data) || (data.fromAccountNameSnapshot is string && data.fromAccountNameSnapshot.size() <= 100))
+        && (!('toAccountNameSnapshot' in data) || (data.toAccountNameSnapshot is string && data.toAccountNameSnapshot.size() <= 100))
+        && (!('subItems' in data) || (
+          data.subItems is list
+          && data.subItems.size() <= 80
+          && (
+            data.subItems.size() == 0
+            || (
+              data.subItems[0] is map
+              && data.subItems[0].keys().hasAll(['id', 'name', 'amount'])
+              && data.subItems[0].id is string
+              && isValidId(data.subItems[0].id)
+              && data.subItems[0].name is string
+              && data.subItems[0].name.size() > 0
+              && data.subItems[0].name.size() <= 150
+              && (data.subItems[0].amount is number || data.subItems[0].amount is int)
+            )
+          )
+        ))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
     }
@@ -167,6 +323,164 @@ service cloud.firestore {
         && (!('tags' in data) || data.tags is list)
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    // Shared Account Membership Helpers
+    function sharedAccountDoc(accountId) {
+      return get(/databases/$(database)/documents/sharedAccounts/$(accountId));
+    }
+
+    function isSharedAccountMember(accountId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/sharedAccounts/$(accountId))
+        && request.auth.uid in sharedAccountDoc(accountId).data.memberUids;
+    }
+
+    function isSharedAccountManagerById(accountId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/sharedAccounts/$(accountId))
+        && (
+          sharedAccountDoc(accountId).data.ownerUid == request.auth.uid
+          || (
+            request.auth.uid in sharedAccountDoc(accountId).data.memberUids
+            && request.auth.uid in sharedAccountDoc(accountId).data.memberProfiles
+            && sharedAccountDoc(accountId).data.memberProfiles[request.auth.uid].role == 'manager'
+          )
+        );
+    }
+
+    function isExistingSharedAccountManager() {
+      return existing().ownerUid == request.auth.uid
+        || (
+          request.auth.uid in existing().memberUids
+          && request.auth.uid in existing().memberProfiles
+          && existing().memberProfiles[request.auth.uid].role == 'manager'
+        );
+    }
+
+    function isJoiningWithActiveInvite(accountId) {
+      return existing().activeInviteCode is string
+        && existing().activeInviteCode.size() > 0
+        && exists(/databases/$(database)/documents/accountInvites/$(existing().activeInviteCode))
+        && get(/databases/$(database)/documents/accountInvites/$(existing().activeInviteCode)).data.isActive == true
+        && get(/databases/$(database)/documents/accountInvites/$(existing().activeInviteCode)).data.accountId == accountId
+        && existsAfter(/databases/$(database)/documents/accountInvites/$(existing().activeInviteCode)/redemptions/$(request.auth.uid))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberProfiles', 'updatedAt'])
+        && !(request.auth.uid in existing().memberUids)
+        && request.auth.uid in incoming().memberUids
+        && incoming().memberUids.hasAll(existing().memberUids)
+        && incoming().memberUids.size() == existing().memberUids.size() + 1
+        && incoming().memberProfiles.diff(existing().memberProfiles).affectedKeys().hasOnly([request.auth.uid])
+        && incoming().memberProfiles[request.auth.uid] is map
+        && incoming().memberProfiles[request.auth.uid].uid == request.auth.uid
+        && incoming().memberProfiles[request.auth.uid].role == get(/databases/$(database)/documents/accountInvites/$(existing().activeInviteCode)).data.defaultRole;
+    }
+
+    function isLeavingSharedAccount() {
+      return request.auth.uid in existing().memberUids
+        && request.auth.uid != existing().ownerUid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberProfiles', 'updatedAt'])
+        && !(request.auth.uid in incoming().memberUids)
+        && existing().memberUids.hasAll(incoming().memberUids)
+        && existing().memberUids.size() == incoming().memberUids.size() + 1
+        && incoming().memberProfiles.diff(existing().memberProfiles).affectedKeys().hasOnly([request.auth.uid])
+        && !(request.auth.uid in incoming().memberProfiles);
+    }
+
+    // Shared Accounts Workspace
+    match /sharedAccounts/{accountId} {
+      allow get: if isSignedIn() && isValidId(accountId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn()
+        && isValidId(accountId)
+        && isValidSharedAccount(incoming())
+        && incoming().id == accountId
+        && incoming().ownerUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().memberProfiles.keys().hasOnly([request.auth.uid])
+        && incoming().memberProfiles[request.auth.uid].uid == request.auth.uid
+        && incoming().memberProfiles[request.auth.uid].role == 'owner';
+
+      allow update: if isSignedIn()
+        && isValidId(accountId)
+        && isValidSharedAccount(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().memberProfiles[existing().ownerUid] == existing().memberProfiles[existing().ownerUid]
+        && (
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'type', 'initialBalance', 'currency', 'color', 'icon',
+              'institution', 'isArchived', 'lastReconciledAt', 'lastReconciledBalance',
+              'memberUids', 'memberProfiles', 'activeInviteCode', 'ownerName', 'updatedAt'
+            ])
+          )
+          || (
+            isExistingSharedAccountManager()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'type', 'initialBalance', 'currency', 'color', 'icon',
+              'institution', 'isArchived', 'lastReconciledAt', 'lastReconciledBalance',
+              'memberUids', 'memberProfiles', 'activeInviteCode', 'updatedAt'
+            ])
+          )
+          || isJoiningWithActiveInvite(accountId)
+          || isLeavingSharedAccount()
+        );
+
+      allow delete: if isSignedIn() && isValidId(accountId) && existing().ownerUid == request.auth.uid;
+
+      // Shared Transactions Subcollection (Master Gate on parent shared account)
+      match /transactions/{transactionId} {
+        allow get: if isSignedIn() && isValidId(accountId) && isValidId(transactionId) && isSharedAccountMember(accountId);
+        allow list: if isSignedIn() && isValidId(accountId) && isSharedAccountMember(accountId);
+        allow create, update: if isSignedIn()
+          && isValidId(accountId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming())
+          && incoming().id == transactionId
+          && isSharedAccountMember(accountId);
+        allow delete: if isSignedIn() && isValidId(accountId) && isValidId(transactionId) && isSharedAccountMember(accountId);
+      }
+    }
+
+    // Account Share Invites (No list enumeration allowed)
+    match /accountInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(inviteCode)
+        && isValidAccountInvite(incoming())
+        && incoming().code == inviteCode
+        && isSharedAccountManagerById(incoming().accountId);
+      allow update: if isSignedIn()
+        && isValidId(inviteCode)
+        && isValidAccountInvite(incoming())
+        && incoming().code == existing().code
+        && incoming().accountId == existing().accountId
+        && incoming().ownerUid == existing().ownerUid
+        && (
+          isSharedAccountManagerById(existing().accountId)
+          || (
+            existing().isActive == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['useCount', 'updatedAt'])
+            && incoming().useCount == existing().useCount + 1
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(inviteCode) && isSharedAccountManagerById(existing().accountId);
+
+      match /redemptions/{userId} {
+        allow get: if isOwner(userId) && isValidId(inviteCode);
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(inviteCode)
+          && isValidInviteRedemption(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().code == inviteCode
+          && exists(/databases/$(database)/documents/accountInvites/$(inviteCode))
+          && get(/databases/$(database)/documents/accountInvites/$(inviteCode)).data.isActive == true;
+        allow update, delete: if false;
+      }
     }
 
     // User Private Store
@@ -221,6 +535,13 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId) && isValidId(recurringId) && isValidRecurringMovement(incoming());
         allow delete: if isOwner(userId) && isValidId(recurringId);
+      }
+
+      // Daily AI Usage Counters (owner can read, only Admin SDK server can write)
+      match /aiUsage/{dateId} {
+        allow get: if isOwner(userId) && isValidId(dateId);
+        allow list: if isOwner(userId);
+        allow create, update, delete: if false;
       }
     }
   }

@@ -105,20 +105,43 @@ export function normalizeDecimalInput(val: string, maxDecimals = 2): string {
 }
 
 /**
+ * Rounds a number cleanly to 2 decimal places (or specified decimals) avoiding floating-point noise and -0.
+ */
+export function round2(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  const rounded = Math.round((num + Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * Parses a decimal string, rounds it to `decimals` places, and returns the formatted Italian comma string.
+ */
+export function roundDecimalString(val: string, fallbackEmpty = false, decimals = 2): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return fallbackEmpty ? '' : numberToInputString(0, false, decimals);
+  const parsed = parseItalianNumber(trimmed);
+  const factor = Math.pow(10, decimals);
+  const rounded = Math.round((parsed + Number.EPSILON) * factor) / factor;
+  return numberToInputString(Object.is(rounded, -0) ? 0 : rounded, fallbackEmpty, decimals);
+}
+
+/**
  * Consistent UI date/time locale (English labels, European day-month-year & 24h clock).
  * Numeric/currency decimals remain in `it-IT` comma format.
  */
 export const APP_DATE_LOCALE = 'en-GB';
 
 /**
- * Formats an ISO YYYY-MM-DD date string as "18 Nov 2026" (en-GB).
+ * Formats an ISO YYYY-MM-DD date string as "18 Nov 2026" (or Italian equivalent).
  */
-export function formatShortDate(dateStr: string): string {
+export function formatShortDate(dateStr: string, lang?: string): string {
   if (!dateStr) return '';
   try {
     const d = new Date(`${dateStr}T00:00:00`);
     if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString(APP_DATE_LOCALE, {
+    const locale = lang === 'it' ? 'it-IT' : APP_DATE_LOCALE;
+    return d.toLocaleDateString(locale, {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
@@ -129,14 +152,15 @@ export function formatShortDate(dateStr: string): string {
 }
 
 /**
- * Formats an ISO YYYY-MM-DD date string as "Thu, 18 Nov" (en-GB).
+ * Formats an ISO YYYY-MM-DD date string as "Thu, 18 Nov" (or Italian equivalent).
  */
-export function formatWeekdayDayMonth(dateStr: string): string {
+export function formatWeekdayDayMonth(dateStr: string, lang?: string): string {
   if (!dateStr) return '';
   try {
     const d = new Date(`${dateStr}T00:00:00`);
     if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString(APP_DATE_LOCALE, {
+    const locale = lang === 'it' ? 'it-IT' : APP_DATE_LOCALE;
+    return d.toLocaleDateString(locale, {
       weekday: 'short',
       day: 'numeric',
       month: 'short',

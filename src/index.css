@@ -4,10 +4,15 @@
 
 @layer base {
   :root {
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-emoji: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif;
     --sat: env(safe-area-inset-top, 0px);
     --sab: env(safe-area-inset-bottom, 0px);
+  }
+
+  .font-emoji {
+    font-family: var(--font-emoji);
   }
 
   html {
@@ -15,10 +20,26 @@
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: auto;
     background-color: #fafafa;
+    color-scheme: light;
   }
 
   html.dark {
     background-color: #09090b;
+    color-scheme: dark;
+  }
+
+  ::selection,
+  input::selection,
+  textarea::selection {
+    background-color: #18181b;
+    color: #fafafa;
+  }
+
+  html.dark ::selection,
+  html.dark input::selection,
+  html.dark textarea::selection {
+    background-color: #f4f4f5;
+    color: #09090b;
   }
 
   body {
@@ -36,6 +57,30 @@
   html, body {
     max-width: 100vw;
     overflow-x: clip;
+  }
+
+  input[type="date"],
+  input[type="time"],
+  input[type="datetime-local"] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+
+  input[type="date"]::-webkit-date-and-time-value,
+  input[type="time"]::-webkit-date-and-time-value,
+  input[type="datetime-local"]::-webkit-date-and-time-value {
+    text-align: left;
+    min-width: 0;
+  }
+
+  input[type="date"]::-webkit-datetime-edit,
+  input[type="date"]::-webkit-datetime-edit-fields-wrapper {
+    min-width: 0;
+    padding: 0;
   }
 }
 
@@ -64,11 +109,35 @@
   }
 }
 
+/* Movements fixed filter dock & sticky day headers aligned identically to mobile-safe-layout */
+.movements-dock-fixed {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 4.5rem);
+}
+
+.movements-day-sticky {
+  top: calc(env(safe-area-inset-top, 0px) + 4.5rem + var(--dock-h, 96px));
+}
+
+@media (min-width: 640px) {
+  .movements-dock-fixed {
+    padding-top: 5.375rem;
+  }
+  .movements-day-sticky {
+    top: calc(5.375rem + var(--dock-h, 96px));
+  }
+}
+
 /* Desktop / Mouse & Trackpad (pointer: fine / hover: hover): Top Switcher visible, Bottom Bar hidden, standard bottom padding */
 @media (pointer: fine) and (hover: hover) {
   .mobile-safe-layout {
     padding-top: 5.375rem !important;
     padding-bottom: 2.5rem !important;
+  }
+  .movements-dock-fixed {
+    padding-top: 5.375rem !important;
+  }
+  .movements-day-sticky {
+    top: calc(5.375rem + var(--dock-h, 96px)) !important;
   }
   .nav-bottom-bar {
     display: none !important;
@@ -83,6 +152,12 @@
   .mobile-safe-layout {
     padding-top: calc(env(safe-area-inset-top, 0px) + 4.5rem) !important;
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 6.5rem) !important;
+  }
+  .movements-dock-fixed {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 4.5rem) !important;
+  }
+  .movements-day-sticky {
+    top: calc(env(safe-area-inset-top, 0px) + 4.5rem + var(--dock-h, 96px)) !important;
   }
   .nav-bottom-bar {
     display: flex !important;

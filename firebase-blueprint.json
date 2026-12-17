@@ -11,11 +11,21 @@
         "photoURL": { "type": "string", "description": "User avatar URL" },
         "currency": { "type": "string", "description": "Default currency code" },
         "recentCurrencies": { "type": "array", "description": "Recently used currency codes" },
+        "defaultAccountId": { "type": "string", "description": "Per-user default account ID for Quick Log (personal or shared)" },
+        "hiddenQuickLogAccountIds": { "type": "array", "description": "Account IDs hidden from Quick Log only (supports personal and shared accounts)" },
+        "includeSharedInTotals": { "type": "boolean", "description": "Whether shared accounts are included in Net Worth and Stats" },
         "lastSyncedAt": { "type": "string", "description": "ISO timestamp of last cloud sync" },
         "createdAt": { "type": "string", "description": "Account creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" },
         "seedV2Applied": { "type": "boolean", "description": "Database seeding state" },
-        "onboardingCompleted": { "type": "boolean", "description": "Whether the user has completed or skipped the welcome tour" }
+        "onboardingCompleted": { "type": "boolean", "description": "Whether the user has completed or skipped the welcome tour" },
+        "onboardingStepIndex": { "type": "number", "description": "Last saved onboarding wizard step index (0-6)" },
+        "sharedAccountsIntroDismissed": { "type": "boolean", "description": "Whether the existing-user shared accounts announcement modal has been dismissed" },
+        "language": { "type": "string", "description": "App language (en | it)" },
+        "budgetConfig": {
+          "type": "object",
+          "description": "Optional user budgeting configuration (master switch, global monthly cap, cycle start day, included accounts, recurring reservation, macro-category limits, and tag/project budgets)"
+        }
       },
       "required": ["uid"]
     },
@@ -34,6 +44,7 @@
         "institution": { "type": "string", "maxLength": 100, "description": "Bank or institution name" },
         "isArchived": { "type": "boolean", "description": "Archive state" },
         "isDefault": { "type": "boolean", "description": "Pinned default account for Quick Log" },
+        "isHiddenInQuickLog": { "type": "boolean", "description": "Whether hidden from Quick Log only" },
         "order": { "type": "number", "description": "Sort order index" },
         "lastReconciledAt": { "type": "string", "maxLength": 100, "description": "ISO timestamp of last balance check" },
         "lastReconciledBalance": { "type": "number", "description": "Verified real-world balance at last check" },
@@ -41,6 +52,66 @@
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
       "required": ["id", "name", "type", "initialBalance"]
+    },
+    "SharedAccount": {
+      "title": "SharedAccount",
+      "description": "Multi-user shared bank account, card, or wallet",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Shared account identifier" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the account creator/owner" },
+        "ownerName": { "type": "string", "maxLength": 150, "description": "Display name of the owner" },
+        "name": { "type": "string", "maxLength": 100, "description": "Account name" },
+        "type": { "type": "string", "enum": ["checking", "savings", "credit", "cash", "investment"] },
+        "initialBalance": { "type": "number", "description": "Starting balance" },
+        "currency": { "type": "string", "maxLength": 10, "description": "Currency code" },
+        "color": { "type": "string", "maxLength": 50, "description": "Account color code" },
+        "icon": { "type": "string", "maxLength": 50, "description": "Icon identifier" },
+        "institution": { "type": "string", "maxLength": 100, "description": "Bank or institution name" },
+        "isArchived": { "type": "boolean", "description": "Archive state" },
+        "lastReconciledAt": { "type": "string", "maxLength": 100, "description": "ISO timestamp of last balance check" },
+        "lastReconciledBalance": { "type": "number", "description": "Verified real-world balance at last check" },
+        "memberUids": { "type": "array", "description": "Bounded array (<= 15) of member UIDs" },
+        "memberProfiles": { "type": "object", "description": "Map of UID to member display profile and role (owner | manager | editor)" },
+        "activeInviteCode": { "type": "string", "maxLength": 64, "description": "Current active invite code if sharing is open" },
+        "createdAt": { "type": "string", "maxLength": 100, "description": "Creation timestamp" },
+        "updatedAt": { "type": "string", "maxLength": 100, "description": "Last updated timestamp" }
+      },
+      "required": ["id", "ownerUid", "name", "type", "initialBalance", "memberUids", "memberProfiles"]
+    },
+    "AccountInvite": {
+      "title": "AccountInvite",
+      "description": "Shareable invite code/link metadata for joining a shared account",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 64, "description": "High-entropy invite code" },
+        "accountId": { "type": "string", "maxLength": 128, "description": "Target shared account ID" },
+        "ownerUid": { "type": "string", "maxLength": 128, "description": "Account owner UID" },
+        "ownerName": { "type": "string", "maxLength": 150, "description": "Account owner display name" },
+        "accountName": { "type": "string", "maxLength": 100, "description": "Account display name" },
+        "accountType": { "type": "string", "enum": ["checking", "savings", "credit", "cash", "investment"] },
+        "accountColor": { "type": "string", "maxLength": 50 },
+        "accountIcon": { "type": "string", "maxLength": 50 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "defaultRole": { "type": "string", "enum": ["editor", "manager"], "description": "Role granted to users joining with this invite" },
+        "isActive": { "type": "boolean", "description": "Whether the invite is currently active" },
+        "useCount": { "type": "number", "description": "Number of redemptions" },
+        "createdAt": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["code", "accountId", "ownerUid", "accountName", "defaultRole", "isActive", "useCount", "createdAt"]
+    },
+    "InviteRedemption": {
+      "title": "InviteRedemption",
+      "description": "Audit proof that a user redeemed a specific invite code",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "description": "Redeeming user UID" },
+        "code": { "type": "string", "maxLength": 64, "description": "Invite code redeemed" },
+        "accountId": { "type": "string", "maxLength": 128, "description": "Joined shared account ID" },
+        "redeemedAt": { "type": "string", "maxLength": 100, "description": "ISO redemption timestamp" }
+      },
+      "required": ["uid", "code", "accountId", "redeemedAt"]
     },
     "CategoryGroup": {
       "title": "CategoryGroup",
@@ -66,11 +137,12 @@
       "properties": {
         "id": { "type": "string", "description": "Group identifier" },
         "name": { "type": "string", "maxLength": 100, "description": "Group name" },
-        "emoji": { "type": "string", "maxLength": 10, "description": "Display emoji" },
+        "emoji": { "type": "string", "maxLength": 32, "description": "Display emoji" },
         "description": { "type": "string", "maxLength": 255 },
         "budget": { "type": "number", "description": "Optional budget limit" },
         "isPinnedAlwaysActive": { "type": "boolean", "description": "Always active across sessions" },
         "isArchived": { "type": "boolean", "description": "Archive status" },
+        "isHiddenInQuickLog": { "type": "boolean", "description": "Whether hidden from Quick Log only" },
         "order": { "type": "number", "description": "Sort order index" },
         "createdAt": { "type": "string", "description": "Creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
@@ -84,7 +156,9 @@
       "properties": {
         "id": { "type": "string", "description": "Person identifier" },
         "name": { "type": "string", "maxLength": 100, "description": "Person name" },
-        "emoji": { "type": "string", "maxLength": 10, "description": "Display emoji" },
+        "emoji": { "type": "string", "maxLength": 32, "description": "Display emoji" },
+        "isArchived": { "type": "boolean", "description": "Whether the contact is archived from new entries" },
+        "isHiddenInQuickLog": { "type": "boolean", "description": "Whether hidden from Quick Log only" },
         "order": { "type": "number", "description": "Sort order index" },
         "createdAt": { "type": "string", "description": "Creation timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
@@ -138,6 +212,51 @@
         "notes": { "type": "string", "maxLength": 2000, "description": "Dedicated multiline memo notes" },
         "date": { "type": "string", "description": "Transaction date YYYY-MM-DD" },
         "recurringRuleId": { "type": "string", "description": "Associated RecurringMovement rule ID" },
+        "sharedAccountId": { "type": "string", "maxLength": 128, "description": "Shared account ID when stored in sharedAccounts" },
+        "createdByUid": { "type": "string", "maxLength": 128, "description": "UID of member who created this movement" },
+        "createdByName": { "type": "string", "maxLength": 150, "description": "Display name of member who created this movement" },
+        "updatedByUid": { "type": "string", "maxLength": 128, "description": "UID of member who last updated this movement" },
+        "updatedByName": { "type": "string", "maxLength": 150, "description": "Display name of member who last updated this movement" },
+        "categorySnapshot": {
+          "type": "object",
+          "description": "Category display snapshot for shared viewers",
+          "properties": {
+            "id": { "type": "string", "maxLength": 128 },
+            "groupId": { "type": "string", "maxLength": 128 },
+            "kind": { "type": "string", "enum": ["expense", "income"] },
+            "name": { "type": "string", "maxLength": 100 },
+            "icon": { "type": "string", "maxLength": 50 },
+            "color": { "type": "string", "maxLength": 50 }
+          }
+        },
+        "subcategorySnapshot": {
+          "type": "object",
+          "description": "Subcategory display snapshot for shared viewers",
+          "properties": {
+            "id": { "type": "string", "maxLength": 128 },
+            "name": { "type": "string", "maxLength": 100 },
+            "icon": { "type": "string", "maxLength": 50 }
+          }
+        },
+        "tagSnapshots": {
+          "type": "object",
+          "description": "Map of tagId to display snapshot for shared viewers"
+        },
+        "owedByPersonSnapshot": {
+          "type": "object",
+          "description": "Owed person display snapshot for shared viewers",
+          "properties": {
+            "id": { "type": "string", "maxLength": 128 },
+            "name": { "type": "string", "maxLength": 100 },
+            "emoji": { "type": "string", "maxLength": 32 }
+          }
+        },
+        "fromAccountNameSnapshot": { "type": "string", "maxLength": 100, "description": "Source account label snapshot for cross-account transfers" },
+        "toAccountNameSnapshot": { "type": "string", "maxLength": 100, "description": "Destination account label snapshot for cross-account transfers" },
+        "subItems": {
+          "type": "array",
+          "description": "Bounded array (<= 80) of Grouped Expense sub-items with optional itemType, category override, and per-item owed split"
+        },
         "createdAt": { "type": "string", "description": "ISO timestamp" },
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
@@ -173,6 +292,22 @@
         "updatedAt": { "type": "string", "description": "Last updated timestamp" }
       },
       "required": ["id", "type", "amount", "accountId", "frequency", "startDate", "nextDueDate", "isActive"]
+    },
+    "AIUsage": {
+      "title": "AIUsage",
+      "description": "Daily per-user AI chat and voice usage estimate keyed by America/Los_Angeles date",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 10, "description": "Pacific calendar date YYYY-MM-DD" },
+        "chatRequests": { "type": "number", "description": "Chat API calls today including retries" },
+        "voiceSeconds": { "type": "number", "description": "Live voice connected seconds today" },
+        "voiceMinutes": { "type": "number", "description": "Live voice connected minutes today" },
+        "inputTokens": { "type": "number", "description": "Cumulative input tokens from usageMetadata" },
+        "outputTokens": { "type": "number", "description": "Cumulative output tokens from usageMetadata" },
+        "totalTokens": { "type": "number", "description": "Cumulative total tokens from usageMetadata" },
+        "updatedAt": { "type": "string", "maxLength": 100, "description": "ISO timestamp of last usage update" }
+      },
+      "required": ["date", "chatRequests", "voiceMinutes"]
     }
   },
   "firestore": {
@@ -182,7 +317,7 @@
     },
     "/users/{userId}/accounts/{accountId}": {
       "schema": "Account",
-      "description": "User bank accounts and wallets"
+      "description": "User private bank accounts and wallets"
     },
     "/users/{userId}/categoryGroups/{groupId}": {
       "schema": "CategoryGroup",
@@ -202,11 +337,31 @@
     },
     "/users/{userId}/transactions/{transactionId}": {
       "schema": "Transaction",
-      "description": "User financial movements"
+      "description": "User private financial movements"
     },
     "/users/{userId}/recurringMovements/{recurringId}": {
       "schema": "RecurringMovement",
       "description": "User automated recurring movements"
+    },
+    "/users/{userId}/aiUsage/{dateId}": {
+      "schema": "AIUsage",
+      "description": "Daily per-user AI usage estimates (owner readable, server writable only)"
+    },
+    "/sharedAccounts/{accountId}": {
+      "schema": "SharedAccount",
+      "description": "Multi-user shared accounts and member permissions"
+    },
+    "/sharedAccounts/{accountId}/transactions/{transactionId}": {
+      "schema": "Transaction",
+      "description": "Financial movements on a shared account"
+    },
+    "/accountInvites/{inviteCode}": {
+      "schema": "AccountInvite",
+      "description": "Unguessable invite links/codes for joining a shared account"
+    },
+    "/accountInvites/{inviteCode}/redemptions/{userId}": {
+      "schema": "InviteRedemption",
+      "description": "Atomic redemption proof for joining a shared account"
     }
   }
 }

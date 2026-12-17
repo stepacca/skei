@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo, useLayoutEffect } from 're
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronDown, Check } from 'lucide-react';
+import { EmojiGlyph } from './EmojiGlyph';
 
 export interface CustomSelectOption {
   value: string;
@@ -10,6 +11,7 @@ export interface CustomSelectOption {
   emoji?: string;
   colorDot?: string;
   icon?: React.ReactNode;
+  trailing?: React.ReactNode;
   disabled?: boolean;
 }
 
@@ -27,7 +29,8 @@ interface CustomSelectProps {
   ariaLabel?: string;
   disabled?: boolean;
   triggerClassName?: string;
-  size?: 'xs' | 'sm';
+  size?: 'compact' | 'xs' | 'sm';
+  surface?: 'default' | 'card';
   align?: 'left' | 'right';
 }
 
@@ -41,6 +44,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
   disabled = false,
   triggerClassName = '',
   size = 'xs',
+  surface = 'default',
   align = 'left',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -204,7 +208,11 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       return <span className="shrink-0 flex items-center justify-center">{opt.icon}</span>;
     }
     if (opt.emoji) {
-      return <span className="shrink-0 text-sm leading-none">{opt.emoji}</span>;
+      return (
+        <span className="shrink-0 text-sm leading-none flex items-center justify-center">
+          <EmojiGlyph emoji={opt.emoji} />
+        </span>
+      );
     }
     if (opt.colorDot) {
       return (
@@ -232,7 +240,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
           handleSelectOption(opt);
         }}
         className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-          size === 'sm' ? 'text-xs sm:text-sm' : 'text-xs'
+          size === 'sm' ? 'text-xs sm:text-sm' : size === 'compact' ? 'text-[11.5px]' : 'text-xs'
         } ${
           isSelected
             ? 'bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 font-semibold'
@@ -244,6 +252,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {renderOptionLeading(opt)}
           <span className="truncate">{opt.label}</span>
+          {opt.trailing && <span className="shrink-0 flex items-center">{opt.trailing}</span>}
           {opt.subtitle && (
             <span
               className={`text-[11px] font-mono shrink-0 truncate ${
@@ -275,21 +284,32 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         onClick={() => {
           if (!disabled) setIsOpen(prev => !prev);
         }}
-        className={`w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800/90 border border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 rounded-xl flex items-center justify-between gap-2 text-left transition-colors focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-          size === 'sm' ? 'text-xs sm:text-sm' : 'text-xs'
+        className={`w-full ${
+          size === 'compact'
+            ? 'h-8 px-2.5 rounded-lg gap-1.5 text-[11px]'
+            : size === 'sm'
+            ? 'px-3 py-2 rounded-xl gap-2 text-xs sm:text-sm'
+            : 'px-3 py-2 rounded-xl gap-2 text-xs'
         } ${
+          surface === 'card'
+            ? 'bg-white dark:bg-zinc-900'
+            : 'bg-zinc-50 dark:bg-zinc-800/90'
+        } border border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 flex items-center justify-between text-left transition-colors focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
           isOpen
             ? 'border-zinc-950 dark:border-zinc-300 ring-2 ring-zinc-950/10 dark:ring-white/10'
             : ''
         } ${triggerClassName}`}
       >
-        <span className="flex items-center gap-2 min-w-0 flex-1">
+        <span className={`flex items-center ${size === 'compact' ? 'gap-1.5' : 'gap-2'} min-w-0 flex-1`}>
           {selectedOption ? (
             <>
               {renderOptionLeading(selectedOption)}
-              <span className="truncate font-medium text-zinc-950 dark:text-zinc-100">
+              <span className="truncate font-semibold text-zinc-950 dark:text-zinc-100">
                 {selectedOption.label}
               </span>
+              {selectedOption.trailing && (
+                <span className="shrink-0 flex items-center">{selectedOption.trailing}</span>
+              )}
               {selectedOption.subtitle && (
                 <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0 truncate">
                   {selectedOption.subtitle}
@@ -303,7 +323,9 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
           )}
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0 transition-transform duration-150 ${
+          className={`${
+            size === 'compact' ? 'w-3 h-3' : 'w-3.5 h-3.5'
+          } text-zinc-400 dark:text-zinc-500 shrink-0 transition-transform duration-150 ${
             isOpen ? 'rotate-180 text-zinc-700 dark:text-zinc-300' : ''
           }`}
         />

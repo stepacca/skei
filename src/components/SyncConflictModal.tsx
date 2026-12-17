@@ -5,7 +5,8 @@ import { Cloud, Smartphone, AlertTriangle, Check, Layers, RefreshCw } from 'luci
 import { BACKDROP_TRANSITION, SPRING_MODAL } from '../utils/motion';
 
 export const SyncConflictModal: React.FC = () => {
-  const { pendingConflict, resolveConflict } = useLedger();
+  const { pendingConflict, resolveConflict, language } = useLedger();
+  const isIt = language === 'it';
   const [isResolving, setIsResolving] = useState(false);
 
   const handleResolve = async (resolution: 'merge' | 'cloud' | 'local') => {
@@ -42,10 +43,12 @@ export const SyncConflictModal: React.FC = () => {
           </div>
           <div>
             <h3 className="font-bold text-base text-zinc-950 dark:text-white">
-              Multi-Device Data Sync
+              {isIt ? 'Sincronizzazione Dati Multi-Dispositivo' : 'Multi-Device Data Sync'}
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              New records were found between this device and your Google Cloud ledger.
+              {isIt
+                ? 'Sono stati rilevati nuovi record tra questo dispositivo e il tuo registro Google Cloud.'
+                : 'New records were found between this device and your Google Cloud ledger.'}
             </p>
           </div>
         </div>
@@ -59,27 +62,29 @@ export const SyncConflictModal: React.FC = () => {
               </div>
               <div>
                 <span className="font-bold text-sm text-zinc-950 dark:text-white block">
-                  Smart Merge (Combine Both)
+                  {isIt ? 'Unione Intelligente (Unisci Entrambi)' : 'Smart Merge (Combine Both)'}
                 </span>
                 <span className="text-[11px] text-zinc-500 dark:text-zinc-400 block">
-                  Preserves transactions from both devices with zero data loss.
+                  {isIt
+                    ? 'Conserva i movimenti di entrambi i dispositivi senza perdere dati.'
+                    : 'Preserves transactions from both devices with zero data loss.'}
                 </span>
               </div>
             </div>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500 text-white shadow-2xs">
-              Recommended
+              {isIt ? 'Consigliato' : 'Recommended'}
             </span>
           </div>
 
           <div className="flex items-center gap-4 text-xs font-mono text-zinc-600 dark:text-zinc-300 pt-1">
             <span className="flex items-center gap-1.5">
               <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              {pendingConflict.cloudCount} cloud items
+              {pendingConflict.cloudCount} {isIt ? 'elementi cloud' : 'cloud items'}
             </span>
             <span className="text-zinc-300 dark:text-zinc-700">•</span>
             <span className="flex items-center gap-1.5">
               <Smartphone className="w-3.5 h-3.5 text-zinc-500" />
-              {pendingConflict.localCount} device items
+              {pendingConflict.localCount} {isIt ? 'elementi locali' : 'device items'}
             </span>
           </div>
 
@@ -93,7 +98,7 @@ export const SyncConflictModal: React.FC = () => {
             ) : (
               <Check className="w-4 h-4" />
             )}
-            <span>Merge & Synchronize Everything</span>
+            <span>{isIt ? 'Unisci e Sincronizza Tutto' : 'Merge & Synchronize Everything'}</span>
           </button>
         </div>
 
@@ -104,10 +109,12 @@ export const SyncConflictModal: React.FC = () => {
             <div>
               <span className="font-bold text-zinc-950 dark:text-white flex items-center gap-1.5">
                 <Cloud className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                Keep Cloud Only
+                {isIt ? 'Mantieni Solo Cloud' : 'Keep Cloud Only'}
               </span>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                Discard uncommitted device changes and adopt cloud state.
+                {isIt
+                  ? 'Scarta le modifiche locali non sincronizzate e usa i dati cloud.'
+                  : 'Discard uncommitted device changes and adopt cloud state.'}
               </p>
             </div>
 
@@ -116,7 +123,7 @@ export const SyncConflictModal: React.FC = () => {
               disabled={isResolving}
               className="w-full py-2 px-2.5 bg-white dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-semibold rounded-xl text-[11px] transition-all disabled:opacity-60 cursor-pointer"
             >
-              Use Cloud State
+              {isIt ? 'Usa Stato Cloud' : 'Use Cloud State'}
             </button>
           </div>
 
@@ -125,10 +132,12 @@ export const SyncConflictModal: React.FC = () => {
             <div>
               <span className="font-bold text-zinc-950 dark:text-white flex items-center gap-1.5">
                 <Smartphone className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                Keep Device Only
+                {isIt ? 'Mantieni Solo Dispositivo' : 'Keep Device Only'}
               </span>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                Force overwrite cloud database with this device's data.
+                {isIt
+                  ? 'Sovrascrivi il database cloud con i dati di questo dispositivo.'
+                  : "Force overwrite cloud database with this device's data."}
               </p>
             </div>
 
@@ -137,13 +146,15 @@ export const SyncConflictModal: React.FC = () => {
               disabled={isResolving}
               className="w-full py-2 px-2.5 bg-white dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-semibold rounded-xl text-[11px] transition-all disabled:opacity-60 cursor-pointer"
             >
-              Overwrite Cloud
+              {isIt ? 'Sovrascrivi Cloud' : 'Overwrite Cloud'}
             </button>
           </div>
         </div>
 
         <p className="text-[11px] text-zinc-400 dark:text-zinc-500 text-center">
-          Smart Merge compares individual item timestamps so concurrent additions on different devices are both kept.
+          {isIt
+            ? 'L’Unione Intelligente confronta i timestamp di ogni elemento per mantenere le aggiunte fatte su dispositivi diversi.'
+            : 'Smart Merge compares individual item timestamps so concurrent additions on different devices are both kept.'}
         </p>
           </motion.div>
         </motion.div>

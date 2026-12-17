@@ -1,6 +1,20 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from 'react';
 
 export type AppTab = 'log' | 'movements' | 'accounts' | 'stats';
+
+interface TabCarouselStateValue {
+  activeTab: AppTab;
+  isCarouselSettled: boolean;
+}
+
+const TabCarouselStateContext = createContext<TabCarouselStateValue>({
+  activeTab: 'movements',
+  isCarouselSettled: true,
+});
+
+export function useTabCarouselState() {
+  return useContext(TabCarouselStateContext);
+}
 
 interface TabSwipeCarouselProps {
   activeTab: AppTab;
@@ -282,70 +296,77 @@ export const TabSwipeCarousel: React.FC<TabSwipeCarouselProps> = ({
     !pendingTransition &&
     (transitionStartIndex === null || isTransitionReady);
 
+  const carouselStateValue = useMemo(
+    () => ({ activeTab, isCarouselSettled: isSettled }),
+    [activeTab, isSettled]
+  );
+
   return (
-    <div
-      ref={containerRef}
-      className={`tab-carousel-wrapper w-full overflow-x-clip min-w-0 max-w-full relative touch-pan-y ${
-        isDragging ? 'cursor-grabbing' : ''
-      }`}
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
-      onTouchCancel={handleTouchCancel}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseLeave}
-    >
-      {/* When settled, render without transform/overflow so inner position: sticky headers bind to viewport */}
+    <TabCarouselStateContext.Provider value={carouselStateValue}>
       <div
-        className={`tab-carousel-track flex flex-row items-start min-w-0 ${
-          isSettled ? 'w-full' : 'w-[400%]'
-        } ${
-          enableSlideTransition
-            ? 'transition-transform duration-320 ease-[cubic-bezier(0.16,1,0.3,1)]'
-            : ''
+        ref={containerRef}
+        className={`tab-carousel-wrapper w-[calc(100%+1rem)] -mx-2 overflow-x-clip min-w-0 relative touch-pan-y ${
+          isDragging ? 'cursor-grabbing' : ''
         }`}
-        style={
-          isSettled
-            ? undefined
-            : {
-                transform: `translate3d(${currentTranslateX}%, 0, 0)`,
-                willChange: 'transform',
-              }
-        }
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseLeave}
       >
-        {TAB_ORDER.map((tab, idx) => {
-          const isActive = idx === currentIndex;
-          const isExpanded = animatingIndices.has(idx) || isActive;
+        {/* When settled, render without transform/overflow so inner fixed/sticky headers bind cleanly to viewport */}
+        <div
+          className={`tab-carousel-track flex flex-row items-start min-w-0 ${
+            isSettled ? 'w-full' : 'w-[400%]'
+          } ${
+            enableSlideTransition
+              ? 'transition-transform duration-320 ease-[cubic-bezier(0.16,1,0.3,1)]'
+              : ''
+          }`}
+          style={
+            isSettled
+              ? undefined
+              : {
+                  transform: `translate3d(${currentTranslateX}%, 0, 0)`,
+                  willChange: 'transform',
+                }
+          }
+        >
+          {TAB_ORDER.map((tab, idx) => {
+            const isActive = idx === currentIndex;
+            const isExpanded = animatingIndices.has(idx) || isActive;
 
-          return (
-            <div
-              key={tab}
-              className={`tab-carousel-pane shrink-0 min-w-0 px-0 transition-opacity duration-200 ${
-                isSettled
-                  ? isActive
-                    ? 'w-full h-auto overflow-visible visible pointer-events-auto opacity-100'
-                    : 'hidden'
-                  : isExpanded
-                  ? 'w-1/4 h-auto overflow-visible visible pointer-events-auto opacity-100'
-                  : 'w-1/4 max-h-0 overflow-hidden invisible pointer-events-none opacity-0'
-              }`}
-              aria-hidden={!isActive}
-            >
-              {children[tab]}
-            </div>
-          );
-        })}
+            return (
+              <div
+                key={tab}
+                className={`tab-carousel-pane shrink-0 min-w-0 px-2 transition-opacity duration-200 ${
+                  isSettled
+                    ? isActive
+                      ? 'w-full h-auto overflow-visible visible pointer-events-auto opacity-100'
+                      : 'hidden'
+                    : isExpanded
+                    ? 'w-1/4 h-auto overflow-visible visible pointer-events-auto opacity-100'
+                    : 'w-1/4 max-h-0 overflow-hidden invisible pointer-events-none opacity-0'
+                }`}
+                aria-hidden={!isActive}
+              >
+                {children[tab]}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Subtle edge swipe indicators on mobile/desktop when dragging near screen sides */}
+        {isDragging && dragDeltaX > 15 && currentIndex > 0 && (
+          <div className="absolute left-0 top-0 bottom-0 w-3 bg-gradient-to-r from-sky-500/20 to-transparent pointer-events-none" />
+        )}
+        {isDragging && dragDeltaX < -15 && currentIndex < TAB_ORDER.length - 1 && (
+          <div className="absolute right-0 top-0 bottom-0 w-3 bg-gradient-to-l from-sky-500/20 to-transparent pointer-events-none" />
+        )}
       </div>
-
-      {/* Subtle edge swipe indicators on mobile/desktop when dragging near screen sides */}
-      {isDragging && dragDeltaX > 15 && currentIndex > 0 && (
-        <div className="absolute left-0 top-0 bottom-0 w-3 bg-gradient-to-r from-sky-500/20 to-transparent pointer-events-none" />
-      )}
-      {isDragging && dragDeltaX < -15 && currentIndex < TAB_ORDER.length - 1 && (
-        <div className="absolute right-0 top-0 bottom-0 w-3 bg-gradient-to-l from-sky-500/20 to-transparent pointer-events-none" />
-      )}
-    </div>
+    </TabCarouselStateContext.Provider>
   );
 };

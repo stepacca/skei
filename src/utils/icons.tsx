@@ -44,6 +44,7 @@ import {
   Trash2,
   Sliders,
   DollarSign,
+  Scale,
 } from 'lucide-react';
 
 const iconMap: Record<string, React.ElementType> = {
@@ -91,8 +92,10 @@ const iconMap: Record<string, React.ElementType> = {
   Trash2,
   Sliders,
   DollarSign,
+  Scale,
 };
 
-export const getIcon = (name: string, fallback: React.ElementType = CircleDollarSign) => {
+export const getIcon = (name?: string, fallback: React.ElementType = CircleDollarSign) => {
+  if (!name) return fallback;
   return iconMap[name] || fallback;
 };
